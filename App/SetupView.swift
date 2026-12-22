@@ -225,8 +225,8 @@ struct SetupView: View {
                     LabeledContent("一局幾分獲勝", value: "\(value.traditional.pointsPerGame) 分")
                 }
                 Picker("平分後", selection: setup.traditional.advantage) {
-                    Text("Deuce，需領先 2 分").tag(true)
-                    Text("一分決勝（No-Ad）").tag(false)
+                    Text("打 Deuce").tag(true)
+                    Text("一分決勝").tag(false)
                 }
                 Stepper(value: setup.traditional.gamesPerSet, in: 1...12) {
                     LabeledContent("一盤幾局獲勝", value: "\(value.traditional.gamesPerSet) 局")
@@ -278,7 +278,7 @@ struct SetupView: View {
             Toggle("依規則換邊", isOn: setup.switchEnds)
             if setup.wrappedValue.switchEnds {
                 Stepper(value: setup.pointsPerEndSwitch, in: 0...20) {
-                    LabeledContent("搶七與總分制每幾分換邊",
+                    LabeledContent("搶分時每幾分換邊",
                                    value: setup.wrappedValue.pointsPerEndSwitch == 0 ? "局中不換" : "\(setup.wrappedValue.pointsPerEndSwitch) 分")
                 }
             }

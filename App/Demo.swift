@@ -18,7 +18,13 @@ struct Demo: Decodable, Sendable {
     /// 以示範影片代替相機，檢查校正時的即時畫面。
     static var isLiveCalibration: Bool { screen?.hasPrefix("calibrationLive") == true }
 
-    static var expandedPanels: Set<SetupView.Panel> { screen == "scoring" ? [.scoring] : [] }
+    static var expandedPanels: Set<SetupView.Panel> {
+        switch screen {
+        case "scoring": return [.scoring]
+        case "panels": return [.serve, .ends, .judging, .camera]
+        default: return []
+        }
+    }
 
     private static var screen: String? { UserDefaults.standard.string(forKey: "demoScreen") }
     private static var directory: URL { URL(fileURLWithPath: UserDefaults.standard.string(forKey: "demoDirectory") ?? "/") }
@@ -45,7 +51,7 @@ struct Demo: Decodable, Sendable {
     @MainActor
     private func show(_ screen: String, _ app: AppModel) async {
         if screen == "setup" { return }
-        if screen == "scoring" {
+        if screen == "scoring" || screen == "panels" {
             try? await Task.sleep(for: .seconds(1))
             Self.form?.scrollToItem(at: IndexPath(item: 0, section: 1), at: .top, animated: false)
             return
