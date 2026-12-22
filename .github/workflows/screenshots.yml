@@ -6,7 +6,7 @@ on:
     branches: ['claude/screenshots']
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   screenshots:
@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - run: Demo/screenshots.sh shots
+      - run: Demo/screenshots.sh docs/images
       - name: 當機紀錄
         if: always()
         run: |
@@ -27,4 +27,11 @@ jobs:
         if: always()
         with:
           name: screenshots
-          path: shots
+          path: docs/images
+      - name: 提交截圖
+        if: github.ref == 'refs/heads/claude/screenshots'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/images
+          git commit -m "更新截圖" && git push
