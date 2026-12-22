@@ -70,12 +70,20 @@ public struct FlightAnalyzer: Sendable {
         if pathID != self.pathID { self.pathID = pathID; lastEvent = -.infinity; lastBounce = -.infinity; lastChecked = -.infinity }
         guard let end = path.last?.time else { return nil }
         let minPost = flush ? 3 : 4
-        // s：轉折後的第一個觀測。
-        guard let s = path.indices.last(where: { i in
+        guard let newest = path.indices.last(where: { i in
             path.count - i >= minPost && (flush || end - path[i].time >= latency)
-        }), path[s].time > lastChecked || flush else { return nil }
-        lastChecked = path[s].time
+        }) else { return nil }
+        // 跟丟後接回時會一次補進多格，要逐格檢查，否則會跳過剛好落在其中的彈地。
+        let first = path.partitioningIndex { $0.time > lastChecked }
+        for s in min(first, flush ? newest : newest + 1)..<(newest + 1) {
+            lastChecked = path[s].time
+            if let e = examine(path, s, flush: flush && s == newest) { return e }
+        }
+        return nil
+    }
 
+    /// s：轉折後的第一個觀測。
+    private mutating func examine(_ path: [BallObservation], _ s: Int, flush: Bool) -> FlightEvent? {
         func isCandidate(_ i: Int) -> Bool {
             i >= 4 && path.count - i >= 3 && path[i].time > lastEvent + 0.08
                 && path[i].time - path[i - 1].time < 0.3

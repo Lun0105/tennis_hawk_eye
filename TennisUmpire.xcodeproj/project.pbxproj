@@ -96,6 +96,7 @@
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				"zh-Hant",
+				en,
 				Base,
 			);
 			mainGroup = 7E0000000000000000000005;
@@ -173,11 +174,12 @@
 		7E0000000000000000000032 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "網球裁判";
+				INFOPLIST_KEY_CFBundleDisplayName = "網球先生";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.sports";
 				INFOPLIST_KEY_NSCameraUsageDescription = "用相機追蹤球與球員，判斷界內外並自動計分。影像只在手機上處理，不會上傳。";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "把你選擇分享的回放片段存到照片。";
@@ -201,11 +203,12 @@
 		7E0000000000000000000033 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "網球裁判";
+				INFOPLIST_KEY_CFBundleDisplayName = "網球先生";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.sports";
 				INFOPLIST_KEY_NSCameraUsageDescription = "用相機追蹤球與球員，判斷界內外並自動計分。影像只在手機上處理，不會上傳。";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "把你選擇分享的回放片段存到照片。";

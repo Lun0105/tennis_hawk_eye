@@ -1,10 +1,10 @@
 import SwiftUI
 import TennisCore
 
-/// 在靜止畫面上對齊球場參考點。
+/// 對齊球場參考點。使用相機時，`still` 會持續換成最新的一格。
 @MainActor @Observable
 final class CalibrationModel {
-    let still: StillFrame
+    private(set) var still: StillFrame
     let format: MatchFormat
     /// 影像座標（像素）。
     private(set) var points: [CourtLandmark: Vec2]
@@ -39,6 +39,13 @@ final class CalibrationModel {
         let guess = camera?.project(Vec3(m.position.x, m.position.y, 0)) ?? Vec2(w / 2, h / 2)
         points[m] = Vec2(min(max(guess.x, 0), w), min(max(guess.y, 0), h))
         solve()
+    }
+
+    /// 換成最新的一格；對焦會讓焦距略有變化，因此未貼線時要重新求解。
+    func refresh(_ s: StillFrame) {
+        guard s.width == still.width, s.height == still.height else { return }
+        still = s
+        if !isSnapped { solve() }
     }
 
     func remove(_ m: CourtLandmark) {

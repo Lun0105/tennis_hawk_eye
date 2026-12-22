@@ -15,6 +15,8 @@ public struct BallTracker: Sendable {
         /// 近期命中率與預測誤差的指數平均（誤差以合理雜訊為單位）。
         var hitRate = 1.0
         var roughness = 0.5
+        /// 近期候選分數（像不像球）的指數平均。
+        var recentScore: Double
         var lastTime: Double { obs.last!.time }
         var velocity: Vec2 {
             guard obs.count >= 2 else { return Vec2(0, 0) }
@@ -39,6 +41,12 @@ public struct BallTracker: Sendable {
         var travel: Double {
             let r = obs.suffix(12)
             return (r.last!.position - r.first!.position).length
+        }
+        /// 停在原地 0.4 秒以上：不是飛行中的球，而是地上的球或背景變化。
+        func isStill(_ limit: Double) -> Bool {
+            let r = obs[obs.partitioningIndex { $0.time >= lastTime - 0.4 }...]
+            guard r.count >= 8, lastTime - r.first!.time > 0.3 else { return false }
+            return r.allSatisfy { ($0.position - r.first!.position).length < limit }
         }
         /// 真正的球：幾乎每格都找得到、走勢平滑、顏色像球。
         var quality: Double { hitRate - 0.25 * roughness + 0.5 * meanScore + 0.01 * Double(min(obs.count, 15)) }
@@ -81,7 +89,8 @@ public struct BallTracker: Sendable {
             } else {
                 p.hitRate *= 0.85
             }
-            primary = time - p.lastTime > maxGap ? nil : p
+            // 不放開靜止目標的話，下一顆飛來的球會被忽略。
+            primary = time - p.lastTime > maxGap || p.isStill(3 * scale) ? nil : p
         }
 
         // 假設之間可共用候選點，之後再去除重複者，避免雜訊軌跡搶走真球。
@@ -89,7 +98,8 @@ public struct BallTracker: Sendable {
         var next: [Track] = []
         for var tr in tracks {
             if let m = match(tr, time, candidates, excluding: owned) {
-                if m.error < 1 { claimed.insert(m.index) }
+                // 跟著影子的軌跡在落地時會碰到真球，不能讓它佔走，否則真球要很久才接得回來。
+                if m.error < 1, candidates[m.index].score < tr.recentScore + 0.5 { claimed.insert(m.index) }
                 append(candidates[m.index], time, error: m.error, to: &tr)
                 next.append(tr)
             } else if time - tr.lastTime < (tr.obs.count >= 6 ? maxGap : 2.5 * dt) {
@@ -115,6 +125,7 @@ public struct BallTracker: Sendable {
         tr.roughness += (min(error, 4) - tr.roughness) * 0.25
         tr.obs.append(BallObservation(time: time, position: c.position))
         tr.scoreSum += c.score
+        tr.recentScore += (c.score - tr.recentScore) * 0.15
         if tr.obs.count > 180 {
             tr.scoreSum -= tr.meanScore
             tr.obs.removeFirst()
@@ -128,7 +139,8 @@ public struct BallTracker: Sendable {
         var best: (index: Int, error: Double)?, bestCost = Double.infinity
         for (i, c) in cs.enumerated() where i != excluding {
             let d = (c.position - predicted).length
-            guard d < gate else { continue }
+            // 球落地時影子就在旁邊；明顯不像球的候選不能接替一直很像球的目標。
+            guard d < gate, tr.obs.count < 8 || c.score > tr.recentScore - 0.5 else { continue }
             let cost = d / gate + 0.5 * (1 - c.score)
             if cost < bestCost { bestCost = cost; best = (i, d / (3 * scale + 0.1 * step)) }
         }
@@ -160,7 +172,8 @@ public struct BallTracker: Sendable {
                 tracks.append(Track(obs: [BallObservation(time: a.time, position: m.a.position),
                                           BallObservation(time: b.time, position: m.b.position),
                                           BallObservation(time: time, position: c.position)],
-                                    scoreSum: m.a.score + m.b.score + c.score))
+                                    scoreSum: m.a.score + m.b.score + c.score,
+                                    recentScore: (m.a.score + m.b.score + c.score) / 3))
             }
         }
     }

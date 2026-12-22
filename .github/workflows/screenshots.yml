@@ -1,0 +1,28 @@
+name: screenshots
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  screenshots:
+    name: 模擬器截圖
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - run: Demo/screenshots.sh docs/images
+      - name: 當機紀錄
+        if: always()
+        run: |
+          for f in $(ls ~/Library/Logs/DiagnosticReports/TennisUmpire*.ips 2>/dev/null); do
+            echo "error: 當機 $f"
+            head -c 6000 "$f"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: docs/images

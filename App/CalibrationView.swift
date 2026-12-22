@@ -7,6 +7,7 @@ struct CalibrationView: View {
     @Environment(AppModel.self) private var app
     @State private var active: CourtLandmark?
     @State private var dragStart: Vec2?
+    @State private var isSnapping = false
 
     private var imageSize: CGSize { CGSize(width: model.still.width, height: model.still.height) }
 
@@ -18,6 +19,9 @@ struct CalibrationView: View {
                     .resizable()
                     .frame(width: map.frame.width, height: map.frame.height)
                     .position(x: map.frame.midX, y: map.frame.midY)
+                if live.showsLiveCalibration {
+                    VideoLayerView(layer: live.pipeline.displayLayer).allowsHitTesting(false)
+                }
                 Canvas { ctx, _ in
                     if let c = model.camera { ctx.strokeCourt(c, map, color: .cyan.opacity(0.9), width: 1.2) }
                 }
@@ -34,6 +38,22 @@ struct CalibrationView: View {
         .background(.black)
         .ignoresSafeArea()
         .overlay(alignment: .bottom) { panel }
+        .task(id: active) {
+            // 拖曳期間讓放大鏡跟著鏡頭更新。
+            while active != nil, !Task.isCancelled {
+                await live.refresh(model)
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+
+    private func snap() {
+        isSnapping = true
+        Task {
+            await live.refresh(model)
+            model.snap()
+            isSnapping = false
+        }
     }
 
     private func handle(_ m: CourtLandmark, _ map: ImageMapping) -> some View {
@@ -85,7 +105,7 @@ struct CalibrationView: View {
                         ForEach(extra) { m in Button("移除 \(m.title)", role: .destructive) { model.remove(m) } }
                     }
                 }
-                Button("自動貼線") { model.snap() }.disabled(model.camera == nil)
+                Button("自動貼線", action: snap).disabled(model.camera == nil || isSnapping)
                 Button("開始") { live.finishCalibration(model) }
                     .buttonStyle(.borderedProminent)
                     .foregroundStyle(.black)

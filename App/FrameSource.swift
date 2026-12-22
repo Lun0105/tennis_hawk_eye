@@ -201,7 +201,9 @@ final class VideoFileSource: FrameSource, @unchecked Sendable {
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderVideoCompositionOutput(
             videoTracks: [track],
-            videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange])
+            // 顯示層只能畫出以 IOSurface 儲存的影格；沒有指定時，比賽畫面會是全黑的。
+            videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()])
         output.videoComposition = composition
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw SourceError.unreadableVideo }

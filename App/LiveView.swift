@@ -5,7 +5,6 @@ struct LiveView: View {
     let live: LiveMatch
     @Environment(AppModel.self) private var app
     @State private var confirmsEnd = false
-    @State private var isReviewing = false
 
     var body: some View {
         switch live.stage {
@@ -27,7 +26,8 @@ struct LiveView: View {
     }
 
     private var playing: some View {
-        ZStack {
+        @Bindable var live = live
+        return ZStack {
             VideoLayerView(layer: live.pipeline.displayLayer).ignoresSafeArea()
             if let s = live.snapshot, let c = live.camera {
                 TrackingOverlay(snapshot: s, camera: c, landings: live.landings).ignoresSafeArea()
@@ -36,7 +36,7 @@ struct LiveView: View {
         }
         .background(.black)
         .statusBarHidden()
-        .fullScreenCover(isPresented: $isReviewing, onDismiss: { live.endReview() }) { ReplayView(live: live) }
+        .fullScreenCover(isPresented: $live.isReviewing, onDismiss: { live.endReview() }) { ReplayView(live: live) }
         .persistentSystemOverlays(.hidden)
         .confirmationDialog("結束這場比賽？分數與回放都不會保留。", isPresented: $confirmsEnd, titleVisibility: .visible) {
             Button("結束比賽", role: .destructive) { app.endMatch() }
@@ -58,7 +58,7 @@ struct LiveView: View {
                     .padding(.horizontal, 24).padding(.vertical, 12)
                     .background(.regularMaterial, in: .rect(cornerRadius: 16))
             } else if let p = s.pending {
-                PendingPanel(pending: p, snapshot: s, format: live.setup.format, review: live.canReplay && live.rallies.last?.status == .pending ? review : nil) { live.resolve($0) }
+                PendingPanel(pending: p, snapshot: s, format: live.setup.format, review: live.canReplay && live.rallies.last?.status == .pending ? { live.beginReview() } : nil) { live.resolve($0) }
             } else if let b = live.banner {
                 Text(b).font(.title3.weight(.semibold))
                     .padding(.horizontal, 16).padding(.vertical, 8)
@@ -68,11 +68,6 @@ struct LiveView: View {
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 8)
-    }
-
-    private func review() {
-        live.beginReview()
-        isReviewing = true
     }
 
     @ViewBuilder
@@ -98,7 +93,7 @@ struct LiveView: View {
             Button { live.overturn() } label: { Label("改判上一球", systemImage: "arrow.left.arrow.right") }
                 .disabled(s.match.events.isEmpty)
             if live.canReplay {
-                Button(action: review) { Label("回放", systemImage: "play.rectangle") }
+                Button { live.beginReview() } label: { Label("回放", systemImage: "play.rectangle") }
                     .disabled(live.rallies.isEmpty)
             }
             Spacer()
