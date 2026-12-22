@@ -15,6 +15,9 @@ struct Demo: Decodable, Sendable {
         return try? JSONDecoder().decode(Demo.self, from: data)
     }()
 
+    /// 以示範影片代替相機，檢查校正時的即時畫面。
+    static var isLiveCalibration: Bool { screen?.hasPrefix("calibrationLive") == true }
+
     private static var screen: String? { UserDefaults.standard.string(forKey: "demoScreen") }
     private static var directory: URL { URL(fileURLWithPath: UserDefaults.standard.string(forKey: "demoDirectory") ?? "/") }
 
@@ -54,6 +57,13 @@ struct Demo: Decodable, Sendable {
         for m in CourtLandmark.required {
             guard let p = landmarks[m.rawValue] else { continue }
             calibration.move(m, to: Vec2(p[0] + 6, p[1] - 4)) // 模擬手指沒對得很準
+        }
+        if Self.isLiveCalibration {
+            live.setPaused(false)
+            try? await Task.sleep(for: .seconds(screen == "calibrationLive1" ? 3 : 7))
+            await live.refresh(calibration)
+            calibration.snap()
+            return
         }
         calibration.snap()
         if screen == "calibration" { return }

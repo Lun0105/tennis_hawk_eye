@@ -45,6 +45,8 @@ final class LiveMatch {
 
     let pipeline: FramePipeline
     private let source: any FrameSource
+    /// 校正時顯示即時畫面；匯入的影片則停在同一格。
+    let showsLiveCalibration: Bool
     private let announcer = Announcer()
     private var match: MatchEngine
     private var log = RallyLog()
@@ -59,10 +61,16 @@ final class LiveMatch {
         case .camera:
             source = CameraSource(resolution: setup.resolution, lens: setup.lens)
             importedMovie = nil
+            showsLiveCalibration = true
             recorder = setup.recordsReplay ? try? ClipRecorder() : nil
         case .video(let url):
             source = VideoFileSource(url: url)
             importedMovie = url
+            #if DEBUG
+            showsLiveCalibration = Demo.isLiveCalibration
+            #else
+            showsLiveCalibration = false
+            #endif
             recorder = nil
         }
         pipeline = FramePipeline(recorder: recorder)
@@ -113,6 +121,12 @@ final class LiveMatch {
             return
         }
         stage = .calibrating(CalibrationModel(still: still, format: setup.format, points: lastPoints))
+    }
+
+    /// 取得最新的鏡頭畫面，供放大鏡與自動貼線使用。
+    func refresh(_ c: CalibrationModel) async {
+        guard showsLiveCalibration, let still = await pipeline.still() else { return }
+        c.refresh(still)
     }
 
     func finishCalibration(_ c: CalibrationModel) {

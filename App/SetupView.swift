@@ -18,7 +18,7 @@ struct SetupView: View {
                 endsSection($model.setup)
                 judgingSection($model.setup)
             }
-            .navigationTitle("網球裁判")
+            .navigationTitle("網球先生")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
