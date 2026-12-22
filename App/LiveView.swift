@@ -5,6 +5,7 @@ struct LiveView: View {
     let live: LiveMatch
     @Environment(AppModel.self) private var app
     @State private var confirmsEnd = false
+    @State private var isReviewing = false
 
     var body: some View {
         switch live.stage {
@@ -35,8 +36,9 @@ struct LiveView: View {
         }
         .background(.black)
         .statusBarHidden()
+        .fullScreenCover(isPresented: $isReviewing, onDismiss: { live.endReview() }) { ReplayView(live: live) }
         .persistentSystemOverlays(.hidden)
-        .confirmationDialog("結束這場比賽？分數不會保留。", isPresented: $confirmsEnd, titleVisibility: .visible) {
+        .confirmationDialog("結束這場比賽？分數與回放都不會保留。", isPresented: $confirmsEnd, titleVisibility: .visible) {
             Button("結束比賽", role: .destructive) { app.endMatch() }
             Button("繼續", role: .cancel) {}
         }
@@ -56,7 +58,7 @@ struct LiveView: View {
                     .padding(.horizontal, 24).padding(.vertical, 12)
                     .background(.regularMaterial, in: .rect(cornerRadius: 16))
             } else if let p = s.pending {
-                PendingPanel(pending: p, snapshot: s, format: live.setup.format) { live.resolve($0) }
+                PendingPanel(pending: p, snapshot: s, format: live.setup.format, review: live.canReplay && live.rallies.last?.status == .pending ? review : nil) { live.resolve($0) }
             } else if let b = live.banner {
                 Text(b).font(.title3.weight(.semibold))
                     .padding(.horizontal, 16).padding(.vertical, 8)
@@ -66,6 +68,11 @@ struct LiveView: View {
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 8)
+    }
+
+    private func review() {
+        live.beginReview()
+        isReviewing = true
     }
 
     @ViewBuilder
@@ -90,6 +97,10 @@ struct LiveView: View {
                 .disabled(s.match.events.isEmpty)
             Button { live.overturn() } label: { Label("改判上一球", systemImage: "arrow.left.arrow.right") }
                 .disabled(s.match.events.isEmpty)
+            if live.canReplay {
+                Button(action: review) { Label("回放", systemImage: "play.rectangle") }
+                    .disabled(live.rallies.isEmpty)
+            }
             Spacer()
             Button { live.resolve(.fault) } label: { Label("失誤", systemImage: "xmark") }
             Button { live.replay() } label: { Label("重打", systemImage: "repeat") }
@@ -169,6 +180,8 @@ struct PendingPanel: View {
     let pending: PendingDecision
     let snapshot: SessionSnapshot
     let format: MatchFormat
+    /// 這一球可以先看回放再決定時才有值。
+    let review: (() -> Void)?
     let choose: (RallyOutcome) -> Void
 
     var body: some View {
@@ -179,15 +192,11 @@ struct PendingPanel: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(title).font(.headline)
                 HStack {
-                    ForEach(pending.options, id: \.self) { o in
-                        let suggested = o == pending.suggested
-                        Button { choose(o) } label: {
-                            Text(Phrases.outcome(o, near: snapshot.match.state.nearTeam, in: snapshot.match)).fontWeight(.semibold)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(suggested ? Theme.ball : Color(white: 0.32))
-                        .foregroundStyle(suggested ? .black : .white)
+                    if let review {
+                        Button(action: review) { Label("看回放", systemImage: "play.rectangle") }
+                            .buttonStyle(.bordered).tint(.white)
                     }
+                    PendingOptions(pending: pending, match: snapshot.match, choose: choose)
                 }
                 if let d = pending.deadline {
                     Text("\(max(0, Int((d - snapshot.time).rounded(.up)))) 秒後採用亮色選項").font(.caption).foregroundStyle(.secondary)
@@ -201,5 +210,24 @@ struct PendingPanel: View {
     private var title: String {
         guard let c = pending.call else { return Phrases.reason(pending.reason) }
         return "\(Phrases.call(c))（界內機率 \(Int((c.probabilityIn * 100).rounded()))%）"
+    }
+}
+
+/// 待確認判決的選項按鈕；亮色為最佳猜測。
+struct PendingOptions: View {
+    let pending: PendingDecision
+    let match: MatchEngine
+    let choose: (RallyOutcome) -> Void
+
+    var body: some View {
+        ForEach(pending.options, id: \.self) { o in
+            let suggested = o == pending.suggested
+            Button { choose(o) } label: {
+                Text(Phrases.outcome(o, near: match.state.nearTeam, in: match)).fontWeight(.semibold)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(suggested ? Theme.ball : Color(white: 0.32))
+            .foregroundStyle(suggested ? .black : .white)
+        }
     }
 }

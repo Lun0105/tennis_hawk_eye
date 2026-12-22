@@ -33,6 +33,8 @@ public struct MatchState: Equatable, Sendable {
     public internal(set) var setsWon = [0, 0]
     public internal(set) var isTiebreak = false
     public internal(set) var faults = 0
+    /// 本場已完成的分數（回合）。
+    public internal(set) var pointsPlayed = 0
     public internal(set) var nearTeam: Team
     public internal(set) var winner: Team?
     public internal(set) var serverID = 0
@@ -109,6 +111,7 @@ public struct MatchEngine: Sendable {
 
     private mutating func award(_ team: Team, _ out: inout [MatchMilestone]) {
         state.faults = 0
+        state.pointsPlayed += 1
         state.courtToggled = false
         state.points[team.rawValue] += 1
         if rules.system == .rally, case .winnerServes = rules.rally.rotation { passServe(to: team) }

@@ -43,6 +43,8 @@ protocol FrameSource: AnyObject {
     func beginCalibration()
     /// 校正完成：影片續播，相機鎖定對焦，避免焦距變動使校正失準。
     func endCalibration()
+    /// 看回放時暫停；相機不受影響，比賽照常進行。
+    func setPaused(_ paused: Bool)
 }
 
 final class CameraSource: NSObject, FrameSource, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
@@ -134,6 +136,7 @@ final class CameraSource: NSObject, FrameSource, AVCaptureVideoDataOutputSampleB
         return best.map { ($0.format, $0.fps) }
     }
 
+    func setPaused(_ paused: Bool) {}
     func beginCalibration() { setFocus(.continuousAutoFocus, .continuousAutoWhiteBalance) }
     func endCalibration() { setFocus(.locked, .locked) }
 
@@ -174,6 +177,8 @@ final class VideoFileSource: FrameSource, @unchecked Sendable {
     private let queue = DispatchQueue(label: "video.frames", qos: .userInteractive)
     private let lock = NSLock()
     private var stopped = false
+    /// 影格時間與檔案時間的差；從 1 秒起算，確保第一格大於初始值 0。
+    static let offset = 1.0
     private var paused = true
     private var reader: AVAssetReader?
     private var output: AVAssetReaderVideoCompositionOutput?
@@ -208,8 +213,9 @@ final class VideoFileSource: FrameSource, @unchecked Sendable {
         return SourceInfo(width: Int(size.width), height: Int(size.height), fps: rate)
     }
 
-    func beginCalibration() { lock.withLock { paused = true } }
-    func endCalibration() { lock.withLock { paused = false } }
+    func beginCalibration() { setPaused(true) }
+    func endCalibration() { setPaused(false) }
+    func setPaused(_ p: Bool) { lock.withLock { paused = p } }
 
     func stop() {
         onFrame = nil
@@ -235,8 +241,7 @@ final class VideoFileSource: FrameSource, @unchecked Sendable {
             }
             if lock.withLock({ stopped }) { reader?.cancelReading(); return }
             first = false
-            // 時間從 1 秒起算，確保第一格大於初始值 0。
-            onFrame?(VideoFrame(sampleBuffer: sample, pixelBuffer: pixels, time: time + 1, focal: nil))
+            onFrame?(VideoFrame(sampleBuffer: sample, pixelBuffer: pixels, time: time + Self.offset, focal: nil))
         }
         onFinish?()
     }

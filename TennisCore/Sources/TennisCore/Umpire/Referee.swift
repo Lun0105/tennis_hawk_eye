@@ -179,6 +179,13 @@ public struct Referee: Sendable {
         }
     }
 
+    /// 使用者正在看回放：停止倒數，一直等到人工決定。
+    public mutating func holdPending() {
+        guard case .pending(var p) = phase else { return }
+        p.deadline = nil
+        phase = .pending(p)
+    }
+
     // MARK: 判決
 
     private func looksLikeServe(_ b: BounceEvent) -> Bool {

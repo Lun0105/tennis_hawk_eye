@@ -22,6 +22,9 @@ public struct SessionSnapshot: Sendable {
     public var match: MatchEngine
     public var serverSide: CourtSide
     public var serviceBox: CourtRegion
+    /// 逐球紀錄；revision 不變時內容也不變。
+    public var rallies: [RallyRecord] = []
+    public var ralliesRevision = 0
 }
 
 /// 串起追蹤、落點、裁判與計分。非執行緒安全，請固定在同一個佇列使用。
@@ -32,6 +35,7 @@ public final class MatchSession {
     private var playerTracker: PlayerTracker
     private var referee: Referee
     public private(set) var match: MatchEngine
+    public private(set) var log: RallyLog
     private var now = 0.0
     private var hitterID: Int?
     private var lastCall: LineCall?
@@ -40,9 +44,10 @@ public final class MatchSession {
     var debugLog: ((String) -> Void)?
     var debugTracker: BallTracker { tracker }
 
-    public init(camera: CameraModel, match: MatchEngine, config: Referee.Config = .init()) {
+    public init(camera: CameraModel, match: MatchEngine, config: Referee.Config = .init(), log: RallyLog = .init()) {
         self.camera = camera
         self.match = match
+        self.log = log
         tracker = BallTracker(imageWidth: camera.width)
         analyzer = FlightAnalyzer(camera: camera)
         playerTracker = PlayerTracker(format: match.rules.format)
@@ -69,6 +74,7 @@ public final class MatchSession {
         guard time > now else { return [] }
         now = time
         tracker.process(time: time, candidates: candidates)
+        log.observe(tracker.path, now: time)
         guard match.state.winner == nil else { return [] }
 
         var out: [RefereeOutput] = []
@@ -93,15 +99,41 @@ public final class MatchSession {
         switch e {
         case .bounce(let b):
             if let side = b.hitter { markHitter(side: side, near: nil) }
-            return referee.bounce(b, fromOverhead: wasAboveServer(before: b.time))
+            let wasPending = isPending
+            var wasServe = false
+            if case .serveInFlight = referee.phase { wasServe = true }
+            let out = referee.bounce(b, fromOverhead: wasAboveServer(before: b.time))
+            // 沒看到擊球瞬間的發球，由落地時間回推。
+            if out.contains(.serveStarted) { log.begin(at: b.time - 0.8, match: match) }
+            if !wasPending || out.contains(.resumed) {
+                let hitter = b.hitter ?? CourtSide(y: b.position.y).other
+                log.inferHit(by: team(on: hitter), isServe: out.contains(.serveStarted) || wasServe, beforeBounce: b.time, imageWidth: camera.width)
+                let call = out.lazy.compactMap { if case .call(let c) = $0 { return c } else { return nil } }.first
+                log.add(RallyMark(time: b.time, kind: .bounce(call), imagePosition: camera.project(Vec3(b.position.x, b.position.y, 0))))
+            }
+            return out
         case .kink(let k):
             guard let p = playerTracker.nearest(toImage: k.imagePosition),
                   p.box.distance(to: k.imagePosition) < 0.75 * p.box.height else { return [] }
             markHitter(side: p.side, near: p.id)
             // 發球擊出後在畫面中必定往下走；向上的是拋球。
             let overhead = k.after.y > 0 && k.imagePosition.y < p.box.minY + 0.1 * p.box.height
-            return referee.hit(side: p.side, overhead: overhead, time: k.time)
+            let wasPending = isPending
+            let out = referee.hit(side: p.side, overhead: overhead, time: k.time)
+            if out.contains(.serveStarted) { log.begin(at: k.time, match: match) }
+            if !wasPending {
+                var isServe = false
+                if case .serveInFlight = referee.phase { isServe = true }
+                if !isServe || (p.side == side(of: match.servingTeam) && overhead) {
+                    log.add(RallyMark(time: k.time, kind: .hit(team(on: p.side), isServe: isServe), imagePosition: k.imagePosition))
+                }
+            }
+            return out
         }
+    }
+
+    private var isPending: Bool {
+        if case .pending = referee.phase { return true } else { return false }
     }
 
     private func wasAboveServer(before t: Double) -> Bool {
@@ -143,16 +175,33 @@ public final class MatchSession {
             return [.lineCall(c)]
         case .serveStarted: return [.serveStarted]
         case .resumed: return [.resumed]
-        case .pending(let p): return [.pending(p)]
+        case .pending(let p):
+            log.markPending(p, now: now)
+            return [.pending(p)]
         case .decision(let d): return [settle(d)]
         }
     }
 
-    private func settle(_ d: Decision) -> SessionEvent {
+    /// overturning：改判時沿用同一筆逐球紀錄。
+    private func settle(_ d: Decision, overturning: Bool = false) -> SessionEvent {
+        let before = match
         let milestones: [MatchMilestone]
         switch d.outcome {
         case .fault: milestones = match.apply(.fault)
         case .point(let s): milestones = match.apply(.pointWon(team(on: s)))
+        }
+        var winner: Team?
+        if match.state.pointsPlayed > before.state.pointsPlayed {
+            switch d.outcome {
+            case .fault: winner = before.servingTeam.other
+            case .point(let s): winner = s == .near ? before.state.nearTeam : before.state.nearTeam.other
+            }
+        }
+        let index = match.events.count - 1
+        if overturning {
+            log.overturn(d, winner: winner, eventIndex: index)
+        } else {
+            log.settle(d, winner: winner, eventIndex: index, before: before, now: now)
         }
         prepareServe(delay: 1.5)
         return .decision(d, milestones: milestones)
@@ -167,10 +216,21 @@ public final class MatchSession {
     }
 
     /// 重打：不計分，回到等待發球（失誤次數保留）。
-    public func replay() { prepareServe(delay: 1.0) }
+    public func replay() {
+        log.markReplayed(now: now)
+        prepareServe(delay: 1.0)
+    }
+
+    /// 使用者打開回放時停止倒數，以免看到一半就自動判決。
+    public func holdPending() { referee.holdPending() }
+
+    /// 放棄進行中的一球（例如中途重新校正）。
+    public func discardRally() { log.discardOpen() }
+
+    public func takeClipRequests() -> [ClipRequest] { log.takeRequests() }
 
     public func undo() {
-        match.undo()
+        if match.undo() != nil { log.undo(eventIndex: match.events.count) } else { log.discardOpen() }
         prepareServe(delay: 1.0)
     }
 
@@ -181,7 +241,7 @@ public final class MatchSession {
         switch last {
         case .pointWon(let t):
             match.undo()
-            return settle(Decision(outcome: .point(side(of: t.other)), reason: .manual, call: nil))
+            return settle(Decision(outcome: .point(side(of: t.other)), reason: .manual, call: nil), overturning: true)
         case .fault:
             undo()
             return nil
@@ -192,6 +252,7 @@ public final class MatchSession {
 
     public func adjust(_ event: MatchEvent) {
         match.apply(event)
+        log.discardOpen()
         prepareServe(delay: 1.0)
     }
 
@@ -207,6 +268,8 @@ public final class MatchSession {
         s.players = playerTracker.players
         s.hitterID = hitterID
         s.lastCall = lastCall
+        s.rallies = log.records
+        s.ralliesRevision = log.revision
         if case .pending(let p) = referee.phase { s.pending = p }
         switch referee.phase {
         case .rally, .serveInFlight: s.isRallyActive = true

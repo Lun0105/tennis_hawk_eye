@@ -15,6 +15,7 @@ final class AppModel {
     private static let key = "matchSetup"
 
     init() {
+        ClipRecorder.removeLeftovers()
         if let data = UserDefaults.standard.data(forKey: Self.key),
            let saved = try? JSONDecoder().decode(MatchSetup.self, from: data) {
             setup = saved

@@ -101,47 +101,58 @@ struct TrackingOverlay: View {
                        lineWidth: isHitter ? 3 : 1.5)
             let team = p.side == .near ? snapshot.match.state.nearTeam : snapshot.match.state.nearTeam.other
             let label = Phrases.name(of: team, in: snapshot.match) + (isHitter ? " · 擊球" : "")
-            tag(ctx, label, at: CGPoint(x: rect.midX, y: rect.minY - 10), color: isHitter ? Theme.ball : .white.opacity(0.85))
+            ctx.drawTag(label, at: CGPoint(x: rect.midX, y: rect.minY - 10), color: isHitter ? Theme.ball : .white.opacity(0.85))
         }
     }
 
     private func drawBall(_ ctx: GraphicsContext, _ map: ImageMapping) {
-        let trail = snapshot.trail
-        if trail.count > 1 {
-            for i in 1..<trail.count {
-                var path = Path()
-                path.move(to: map.view(trail[i - 1].position))
-                path.addLine(to: map.view(trail[i].position))
-                let k = Double(i) / Double(trail.count)
-                ctx.stroke(path, with: .color(Theme.ball.opacity(0.15 + 0.75 * k)),
-                           style: StrokeStyle(lineWidth: 1 + 3 * k, lineCap: .round))
-            }
-        }
-        if let b = snapshot.ball {
-            let c = map.view(b.position)
-            let ring = CGRect(x: c.x - 11, y: c.y - 11, width: 22, height: 22)
-            ctx.stroke(Path(ellipseIn: ring.insetBy(dx: -1.5, dy: -1.5)), with: .color(.black.opacity(0.5)), lineWidth: 1.5)
-            ctx.stroke(Path(ellipseIn: ring), with: .color(Theme.ball), lineWidth: 2.5)
-        }
+        ctx.strokeTrail(snapshot.trail, map)
+        if let b = snapshot.ball { ctx.strokeBall(b.position, map) }
     }
 
     private func drawLanding(_ ctx: GraphicsContext, _ map: ImageMapping, _ c: LineCall, latest: Bool) {
         guard let q = camera.project(Vec3(c.position.x, c.position.y, 0)) else { return }
-        let p = map.view(q), color = c.color
-        let mark = Path(ellipseIn: CGRect(x: p.x - 9, y: p.y - 4, width: 18, height: 8))
-        ctx.fill(mark, with: .color(color.opacity(latest ? 0.9 : 0.4)))
-        if latest {
-            ctx.stroke(mark, with: .color(.white), lineWidth: 1.5)
-            tag(ctx, Phrases.call(c), at: CGPoint(x: p.x, y: p.y + 18), color: color)
+        ctx.fillLanding(at: map.view(q), color: c.color, label: latest ? Phrases.call(c) : nil)
+    }
+}
+
+/// 即時畫面與回放共用的圖示。
+extension GraphicsContext {
+    func strokeTrail(_ trail: some RandomAccessCollection<BallObservation>, _ map: ImageMapping) {
+        let points = trail.map { map.view($0.position) }
+        guard points.count > 1 else { return }
+        for i in 1..<points.count {
+            var path = Path()
+            path.move(to: points[i - 1])
+            path.addLine(to: points[i])
+            let k = Double(i) / Double(points.count)
+            stroke(path, with: .color(Theme.ball.opacity(0.15 + 0.75 * k)), style: StrokeStyle(lineWidth: 1 + 3 * k, lineCap: .round))
         }
     }
 
-    private func tag(_ ctx: GraphicsContext, _ text: String, at p: CGPoint, color: Color) {
-        let t = ctx.resolve(Text(text).font(.system(size: 12, weight: .semibold)).foregroundStyle(.black))
+    func strokeBall(_ p: Vec2, _ map: ImageMapping) {
+        let c = map.view(p)
+        let ring = CGRect(x: c.x - 11, y: c.y - 11, width: 22, height: 22)
+        stroke(Path(ellipseIn: ring.insetBy(dx: -1.5, dy: -1.5)), with: .color(.black.opacity(0.5)), lineWidth: 1.5)
+        stroke(Path(ellipseIn: ring), with: .color(Theme.ball), lineWidth: 2.5)
+    }
+
+    /// 有文字的是最新落點，畫得較明顯。
+    func fillLanding(at p: CGPoint, color: Color, label: String?) {
+        let mark = Path(ellipseIn: CGRect(x: p.x - 9, y: p.y - 4, width: 18, height: 8))
+        fill(mark, with: .color(color.opacity(label == nil ? 0.4 : 0.9)))
+        if let label {
+            stroke(mark, with: .color(.white), lineWidth: 1.5)
+            drawTag(label, at: CGPoint(x: p.x, y: p.y + 18), color: color)
+        }
+    }
+
+    func drawTag(_ text: String, at p: CGPoint, color: Color) {
+        let t = resolve(Text(text).font(.system(size: 12, weight: .semibold)).foregroundStyle(.black))
         let s = t.measure(in: CGSize(width: 300, height: 40))
         let r = CGRect(x: p.x - s.width / 2 - 5, y: p.y - s.height / 2 - 2, width: s.width + 10, height: s.height + 4)
-        ctx.fill(Path(roundedRect: r, cornerRadius: 4), with: .color(color))
-        ctx.draw(t, at: p)
+        fill(Path(roundedRect: r, cornerRadius: 4), with: .color(color))
+        draw(t, at: p)
     }
 }
 

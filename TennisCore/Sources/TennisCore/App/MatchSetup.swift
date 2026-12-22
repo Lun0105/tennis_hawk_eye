@@ -12,6 +12,9 @@ public struct MatchSetup: Codable, Equatable, Sendable {
     public var resolution: Resolution = .uhd
     public var lens: Lens = .wide
     public var speaks = true
+    /// 錄下每一球供回放。以 optional 存檔，讀取舊設定時才不會失敗。
+    public var recordsReplay: Bool { get { replay ?? true } set { replay = newValue } }
+    private var replay: Bool?
     /// 壓線待確認時，幾秒後自動採用最佳判斷；0 為一定等人確認。
     public var autoAcceptDelay = 10.0
 

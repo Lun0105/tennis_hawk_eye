@@ -47,6 +47,55 @@ public enum Phrases {
         return "\(m.server.name) \(ordinal) · \(court)"
     }
 
+    /// 發球機會用完時的說法。
+    static func faultLimit(_ m: MatchEngine) -> String {
+        switch m.rules.serveAttempts {
+        case 1: return "失誤"
+        case 2: return "雙誤"
+        case let n: return "發球失誤達 \(n) 次"
+        }
+    }
+
+    // MARK: 逐球紀錄
+
+    public static func title(_ r: RallyRecord, in m: MatchEngine) -> String {
+        let n = m.rules.serveAttempts
+        return "第 \(r.point) 分" + (n > 1 ? " · 第\(["一", "二", "三"][min(r.attempt, 3) - 1])發" : "")
+    }
+
+    /// 這一球如何結束；回合有結束時一定會寫出得分的隊伍。
+    public static func result(_ r: RallyRecord, in m: MatchEngine) -> String {
+        switch r.status {
+        case .pending: return "等待確認"
+        case .replayed: return "重打，不計分"
+        case .revoked: return "判決已復原"
+        case .decided: break
+        }
+        guard let d = r.decision else { return "" }
+        var why = d.call.map { $0.verdict == .uncertain ? reason(d.reason) : call($0) } ?? reason(d.reason)
+        if d.reason == .lineClose { why = "壓線" }
+        if let w = r.winner {
+            let limit = d.outcome == .fault && m.rules.serveAttempts > 1 ? "\(faultLimit(m)) · " : ""
+            return "\(limit)\(why) · \(name(of: w, in: m)) 得分"
+        }
+        return "發球失誤 · \(why) · 還有 \(m.rules.serveAttempts - r.attempt) 次機會"
+    }
+
+    /// 判決當下的橫幅；一分結束時明確寫出「回合結束」。match 為判決後的狀態。
+    public static func banner(_ d: Decision, near: Team, match m: MatchEngine) -> String {
+        let why = d.call.flatMap { $0.verdict == .out ? call($0) : nil } ?? reason(d.reason)
+        guard d.outcome == .fault else { return "回合結束 · \(why) · \(outcome(d.outcome, near: near, in: m))" }
+        let left = m.rules.serveAttempts - m.state.faults
+        return m.state.faults > 0 ? "發球失誤 · \(why) · 還有 \(left) 次機會" : "回合結束 · \(why) · \(faultLimit(m))"
+    }
+
+    public static func mark(_ k: RallyMark, in m: MatchEngine) -> String {
+        switch k.kind {
+        case .hit(let t, let isServe): return "\(name(of: t, in: m)) \(isServe ? "發球" : "擊球")"
+        case .bounce(let c): return c.map { "落地 · \(call($0))" } ?? "落地"
+        }
+    }
+
     /// 語音播報；沒有需要說的則為 nil。match 為事件發生後的狀態。
     public static func speech(for e: SessionEvent, match m: MatchEngine) -> String? {
         switch e {
@@ -56,14 +105,14 @@ public enum Phrases {
         case .decision(let d, let milestones):
             var parts: [String] = []
             switch d.reason {
-            case .serveOut, .serveNet: parts.append(d.outcome == .fault && m.state.faults > 0 ? "失誤" : "雙誤")
+            case .serveOut, .serveNet: parts.append(d.outcome == .fault && m.state.faults > 0 ? "失誤" : faultLimit(m))
             case .out: parts.append("出界")
             default: break
             }
             if m.rules.serveAttempts == 1, d.outcome == .fault { parts = ["失誤"] }
             for x in milestones {
                 switch x {
-                case .doubleFault: if !parts.contains("雙誤") { parts.append("雙誤") }
+                case .doubleFault: if !parts.contains(faultLimit(m)) { parts.append(faultLimit(m)) }
                 case .gameWon(let t): if m.state.winner == nil { parts.append("\(name(of: t, in: m)) 贏得這一局") }
                 case .setWon(let t): if m.state.winner == nil { parts.append("也拿下這一盤，\(name(of: t, in: m)) 盤數 \(m.state.setsWon[t.rawValue]) 比 \(m.state.setsWon[t.other.rawValue])") }
                 case .matchWon(let t): parts.append("比賽結束，\(name(of: t, in: m)) 獲勝")

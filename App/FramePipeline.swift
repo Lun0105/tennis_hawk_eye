@@ -20,6 +20,8 @@ final class FramePipeline: @unchecked Sendable {
     /// 用於顯示的畫面。
     let displayLayer = AVSampleBufferDisplayLayer()
 
+    /// 錄下每一球供回放；匯入的影片本來就有檔案，不需要。
+    private let recorder: ClipRecorder?
     private let queue = DispatchQueue(label: "pipeline", qos: .userInteractive)
     private let visionQueue = DispatchQueue(label: "vision", qos: .userInitiated)
     private let ciContext = CIContext()
@@ -35,14 +37,16 @@ final class FramePipeline: @unchecked Sendable {
     private var monitorsDrift = false
     private var focal: Double?
 
+    init(recorder: ClipRecorder?) { self.recorder = recorder }
+
     // MARK: 控制
 
-    func begin(camera: CameraModel, match: MatchEngine, config: Referee.Config, snapped: Bool) {
+    func begin(camera: CameraModel, match: MatchEngine, log: RallyLog, config: Referee.Config, snapped: Bool) {
         queue.async {
             let d = MotionBallDetector(width: Int(camera.width), height: Int(camera.height))
             d.configure(camera: camera)
             self.detector = d
-            self.session = MatchSession(camera: camera, match: match, config: config)
+            self.session = MatchSession(camera: camera, match: match, config: config, log: log)
             // 只有自動貼線成功過，才有基準判斷手機是否移動。
             self.monitorsDrift = snapped
             self.driftStrikes = 0
@@ -51,10 +55,12 @@ final class FramePipeline: @unchecked Sendable {
     }
 
     /// 暫停辨識（重新校正時），並交回目前比賽狀態。
-    func suspend() async -> MatchEngine? {
+    func suspend() async -> (match: MatchEngine, log: RallyLog)? {
         await withCheckedContinuation { c in
             queue.async {
-                let m = self.session?.match
+                self.session?.discardRally()
+                let m = self.session.map { (match: $0.match, log: $0.log) }
+                self.recorder?.interrupt()
                 self.session = nil
                 self.detector = nil
                 c.resume(returning: m)
@@ -66,6 +72,7 @@ final class FramePipeline: @unchecked Sendable {
         queue.async {
             guard let s = self.session else { return }
             let e = action(s)
+            self.forwardClipRequests(s)
             self.publish(events: e.map { [$0] } ?? [], force: true)
         }
     }
@@ -97,9 +104,15 @@ final class FramePipeline: @unchecked Sendable {
                 detector.process(luma: y, lumaStride: ys, chroma: c, chromaStride: cs)
             } ?? []
             let events = session.process(time: frame.time, candidates: candidates)
+            recorder?.append(frame.sampleBuffer, holdFrom: session.log.holdStart)
+            forwardClipRequests(session)
             runVisionIfNeeded(frame, camera: session.camera)
             publish(events: events, force: !events.isEmpty, time: frame.time)
         }
+    }
+
+    private func forwardClipRequests(_ session: MatchSession) {
+        for r in session.takeClipRequests() { recorder?.request(r) }
     }
 
     private func enqueueForDisplay(_ sample: CMSampleBuffer) {

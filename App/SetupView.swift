@@ -184,6 +184,7 @@ struct SetupView: View {
                 Text("一定要人確認").tag(0.0)
             }
             Toggle("語音報分", isOn: setup.speaks)
+            Toggle("錄下每一球供回放", isOn: setup.recordsReplay)
             Picker("鏡頭", selection: setup.lens) {
                 Text("1x（較準）").tag(MatchSetup.Lens.wide)
                 Text("0.5x（距離不夠時）").tag(MatchSetup.Lens.ultraWide)
@@ -195,7 +196,7 @@ struct SetupView: View {
         } header: {
             Text("判定與相機")
         } footer: {
-            Text("手機橫放在底線後方約 6 公尺、離地 2.5 公尺以上，畫面需包含整座球場。")
+            Text("手機橫放在底線後方約 6 公尺、離地 2.5 公尺以上，畫面需包含整座球場。回放影片只存在手機上，結束比賽時自動刪除，想保留請先從回放畫面分享。")
         }
     }
 }

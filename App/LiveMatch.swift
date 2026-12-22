@@ -32,10 +32,20 @@ final class LiveMatch {
     private(set) var videoEnded = false
     private(set) var lowFrameRate = false
 
-    let pipeline = FramePipeline()
+    /// 已結束或等待確認的每一球，舊的在前。
+    private(set) var rallies: [RallyRecord] = []
+    private var ralliesRevision = 0
+    enum ClipState: Equatable { case preparing, ready(RallyClip), unavailable }
+    private var clips: [Int: ClipState] = [:]
+    /// 匯入影片時，整部影片就是所有回放的來源。
+    private let importedMovie: URL?
+    private let recorder: ClipRecorder?
+
+    let pipeline: FramePipeline
     private let source: any FrameSource
     private let announcer = Announcer()
     private var match: MatchEngine
+    private var log = RallyLog()
     private var bannerTask: Task<Void, Never>?
     /// 上次校正的對點位置；重新校正時從這裡開始。
     private var lastPoints: [CourtLandmark: Vec2]?
@@ -44,9 +54,16 @@ final class LiveMatch {
         self.setup = setup
         self.match = match
         switch kind {
-        case .camera: source = CameraSource(resolution: setup.resolution, lens: setup.lens)
-        case .video(let url): source = VideoFileSource(url: url)
+        case .camera:
+            source = CameraSource(resolution: setup.resolution, lens: setup.lens)
+            importedMovie = nil
+            recorder = setup.recordsReplay ? try? ClipRecorder() : nil
+        case .video(let url):
+            source = VideoFileSource(url: url)
+            importedMovie = url
+            recorder = nil
         }
+        pipeline = FramePipeline(recorder: recorder)
         announcer.isEnabled = setup.speaks
         let p = self.pipeline
         source.onFrame = { p.consume($0) }
@@ -54,6 +71,12 @@ final class LiveMatch {
         // 用主佇列而非 Task，確保事件依發生順序送達。
         p.onSnapshot = { [weak self] s, events in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.receive(s, events) } }
+        }
+        recorder?.onClip = { [weak self] id, clip in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.clips[id] = clip.map { .ready($0) } ?? .unavailable } }
+        }
+        recorder?.onEvict = { [weak self] id in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.clips[id] = .unavailable } }
         }
         p.onCameraMoved = { [weak self] in Task { @MainActor in self?.cameraMoved = true } }
         Task { await start() }
@@ -73,6 +96,7 @@ final class LiveMatch {
     func stop() {
         UIApplication.shared.isIdleTimerDisabled = false
         source.stop()
+        recorder?.close()
         announcer.stop()
         bannerTask?.cancel()
     }
@@ -81,7 +105,7 @@ final class LiveMatch {
 
     func calibrate() async {
         source.beginCalibration()
-        if let m = await pipeline.suspend() { match = m }
+        if let s = await pipeline.suspend() { match = s.match; log = s.log }
         guard let still = await pipeline.still() else {
             stage = .failed("無法取得畫面。")
             return
@@ -96,7 +120,7 @@ final class LiveMatch {
         cameraMoved = false
         landings = []
         source.endCalibration()
-        pipeline.begin(camera: camera, match: match, config: setup.refereeConfig, snapped: c.isSnapped)
+        pipeline.begin(camera: camera, match: match, log: log, config: setup.refereeConfig, snapped: c.isSnapped)
         stage = .playing
     }
 
@@ -106,6 +130,10 @@ final class LiveMatch {
         guard case .playing = stage else { return }
         snapshot = s
         match = s.match
+        if s.ralliesRevision != ralliesRevision {
+            ralliesRevision = s.ralliesRevision
+            rallies = s.rallies
+        }
         for e in events {
             switch e {
             case .lineCall(let c):
@@ -114,9 +142,7 @@ final class LiveMatch {
             case .serveStarted:
                 landings = []
             case .decision(let d, _):
-                var text = Phrases.reason(d.reason)
-                if let c = d.call, c.verdict == .out { text = Phrases.call(c) }
-                show("\(text) · \(Phrases.outcome(d.outcome, near: nearTeamBefore(d, s), in: s.match))")
+                show(Phrases.banner(d, near: nearTeamBefore(d, s), match: s.match))
             case .pending, .resumed:
                 break
             }
@@ -150,6 +176,25 @@ final class LiveMatch {
         show("已復原上一步")
         pipeline.perform { $0.undo(); return nil }
     }
+
+    // MARK: 回放
+
+    var canReplay: Bool { importedMovie != nil || recorder != nil }
+    /// 匯入的影片本來就在照片裡，不需要再分享整部。
+    var canShareClips: Bool { recorder != nil }
+
+    func clip(for r: RallyRecord) -> ClipState {
+        if let importedMovie { return .ready(RallyClip(url: importedMovie, offset: VideoFileSource.offset)) }
+        return clips[r.id] ?? .preparing
+    }
+
+    /// 打開回放：匯入的影片先停住；若有待確認的球，停止倒數。
+    func beginReview() {
+        source.setPaused(true)
+        pipeline.perform { $0.holdPending(); return nil }
+    }
+
+    func endReview() { source.setPaused(false) }
 
     func overturn() { pipeline.perform { $0.overturnLast() } }
 
