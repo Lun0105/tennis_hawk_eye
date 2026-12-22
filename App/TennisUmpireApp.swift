@@ -10,6 +10,9 @@ struct TennisUmpireApp: App {
                 .environment(model)
                 .preferredColorScheme(.dark)
                 .tint(Theme.ball)
+                #if DEBUG
+                .task { await Demo.run(model) }
+                #endif
         }
     }
 }

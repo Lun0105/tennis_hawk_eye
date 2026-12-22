@@ -166,7 +166,11 @@ final class FramePipeline: @unchecked Sendable {
         if checkDrift { lastDriftCheck = frame.time }
         let pixels = frame.pixelBuffer, time = frame.time
         visionQueue.async {
+            #if DEBUG
+            let boxes = Demo.current?.people(at: time) ?? Self.detectPeople(pixels, camera: camera)
+            #else
             let boxes = Self.detectPeople(pixels, camera: camera)
+            #endif
             let moved = checkDrift ? self.hasMoved(pixels, camera) : nil
             self.queue.async {
                 self.visionBusy = false

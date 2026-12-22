@@ -5,9 +5,9 @@ import TennisCore
 struct ReplayView: View {
     let live: LiveMatch
     @Environment(\.dismiss) private var dismiss
-    @State private var player = ReplayPlayer()
     @State private var selectedID: Int?
 
+    private var player: ReplayPlayer { live.replay }
     private var record: RallyRecord? { live.rallies.last { $0.id == selectedID } }
     private var match: MatchEngine? { live.snapshot?.match }
 
@@ -115,7 +115,8 @@ struct ReplayView: View {
     }
 
     private func controls(_ r: RallyRecord) -> some View {
-        HStack(spacing: 8) {
+        @Bindable var player = live.replay
+        return HStack(spacing: 8) {
             Button { player.jump(to: r.mark(before: player.time)) } label: { Label("上一個擊球或落點", systemImage: "backward.end.fill") }
                 .disabled(r.mark(before: player.time) == nil)
             Button { player.step(-1) } label: { Label("上一格", systemImage: "backward.frame.fill") }

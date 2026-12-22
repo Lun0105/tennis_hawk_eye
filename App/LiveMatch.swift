@@ -35,6 +35,8 @@ final class LiveMatch {
     /// 已結束或等待確認的每一球，舊的在前。
     private(set) var rallies: [RallyRecord] = []
     private var ralliesRevision = 0
+    var isReviewing = false
+    let replay = ReplayPlayer()
     enum ClipState: Equatable { case preparing, ready(RallyClip), unavailable }
     private var clips: [Int: ClipState] = [:]
     /// 匯入影片時，整部影片就是所有回放的來源。
@@ -190,11 +192,17 @@ final class LiveMatch {
 
     /// 打開回放：匯入的影片先停住；若有待確認的球，停止倒數。
     func beginReview() {
-        source.setPaused(true)
+        setPaused(true)
         pipeline.perform { $0.holdPending(); return nil }
+        isReviewing = true
     }
 
-    func endReview() { source.setPaused(false) }
+    func endReview() {
+        isReviewing = false
+        setPaused(false)
+    }
+
+    func setPaused(_ paused: Bool) { source.setPaused(paused) }
 
     func overturn() { pipeline.perform { $0.overturnLast() } }
 
