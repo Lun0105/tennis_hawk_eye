@@ -67,9 +67,9 @@ struct Demo: Decodable, Sendable {
         live.setPaused(true)
         guard screen == "replay" else { return }
         live.beginReview()
-        await wait { live.replay.isPlaying }
+        await wait { live.replayPlayer.isPlaying }
         try? await Task.sleep(for: .seconds(1))
-        live.replay.jump(to: live.rallies.last?.marks.last)
+        live.replayPlayer.jump(to: live.rallies.last?.marks.last)
     }
 
     @MainActor

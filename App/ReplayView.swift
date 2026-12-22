@@ -7,7 +7,7 @@ struct ReplayView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selectedID: Int?
 
-    private var player: ReplayPlayer { live.replay }
+    private var player: ReplayPlayer { live.replayPlayer }
     private var record: RallyRecord? { live.rallies.last { $0.id == selectedID } }
     private var match: MatchEngine? { live.snapshot?.match }
 
@@ -115,7 +115,7 @@ struct ReplayView: View {
     }
 
     private func controls(_ r: RallyRecord) -> some View {
-        @Bindable var player = live.replay
+        @Bindable var player = live.replayPlayer
         return HStack(spacing: 8) {
             Button { player.jump(to: r.mark(before: player.time)) } label: { Label("上一個擊球或落點", systemImage: "backward.end.fill") }
                 .disabled(r.mark(before: player.time) == nil)

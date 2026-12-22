@@ -36,7 +36,7 @@ final class LiveMatch {
     private(set) var rallies: [RallyRecord] = []
     private var ralliesRevision = 0
     var isReviewing = false
-    let replay = ReplayPlayer()
+    let replayPlayer = ReplayPlayer()
     enum ClipState: Equatable { case preparing, ready(RallyClip), unavailable }
     private var clips: [Int: ClipState] = [:]
     /// 匯入影片時，整部影片就是所有回放的來源。
