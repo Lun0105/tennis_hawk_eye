@@ -16,6 +16,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: Demo/screenshots.sh docs/images
+      - run: |
+          for v in plain bgra; do SCREENS=live EXTRA_ARGS="-demoVariant $v" Demo/screenshots.sh docs/images/$v; done
       - name: 當機紀錄
         if: always()
         run: |

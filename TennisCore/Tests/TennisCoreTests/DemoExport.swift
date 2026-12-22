@@ -10,7 +10,7 @@ final class DemoExport: XCTestCase {
         var frames: [Frame]
     }
 
-    static let camera = SimCamera(height: 3.2, behind: 6.6, x: 0.6)
+    static let camera = SimCamera(height: 3.2, behind: 8.2, x: 0.6)
 
     /// A 在近端發球：回合出界、一發失誤、二發 ace、壓線待確認。
     static func rallies() -> [RallySimulator] {

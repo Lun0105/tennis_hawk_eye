@@ -185,6 +185,13 @@ final class VideoFileSource: FrameSource, @unchecked Sendable {
 
     init(url: URL) { self.url = url }
 
+    /// 顯示層只能畫出以 IOSurface 儲存的影格。
+    private static var settings: [String: Any] {
+        var s: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
+        if UserDefaults.standard.string(forKey: "demoVariant") != "plain" { s[kCVPixelBufferIOSurfacePropertiesKey as String] = [String: Any]() }
+        return s
+    }
+
     func start() async throws -> SourceInfo {
         let asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw SourceError.unreadableVideo }
@@ -201,7 +208,7 @@ final class VideoFileSource: FrameSource, @unchecked Sendable {
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderVideoCompositionOutput(
             videoTracks: [track],
-            videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange])
+            videoSettings: Self.settings)
         output.videoComposition = composition
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw SourceError.unreadableVideo }

@@ -48,6 +48,8 @@ struct VideoLayerView: UIViewRepresentable {
 extension GraphicsContext {
     /// 畫出所有球場線。線段先在 3D 中細分，避免端點在相機後方時整條消失。
     func strokeCourt(_ camera: CameraModel, _ map: ImageMapping, color: Color, width: CGFloat) {
+        var clipped = self
+        clipped.clip(to: Path(map.frame))
         for line in Court.lines {
             var path = Path()
             var drawing = false
@@ -56,7 +58,7 @@ extension GraphicsContext {
                 guard camera.depth(Vec3(p.x, p.y, 0)) > 0.5, let q = camera.project(Vec3(p.x, p.y, 0)) else { drawing = false; continue }
                 if drawing { path.addLine(to: map.view(q)) } else { path.move(to: map.view(q)); drawing = true }
             }
-            stroke(path, with: .color(color), lineWidth: width)
+            clipped.stroke(path, with: .color(color), lineWidth: width)
         }
     }
 

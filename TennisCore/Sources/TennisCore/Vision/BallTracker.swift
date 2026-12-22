@@ -98,7 +98,8 @@ public struct BallTracker: Sendable {
         var next: [Track] = []
         for var tr in tracks {
             if let m = match(tr, time, candidates, excluding: owned) {
-                if m.error < 1 { claimed.insert(m.index) }
+                // 跟著影子的軌跡在落地時會碰到真球，不能讓它佔走，否則真球要很久才接得回來。
+                if m.error < 1, candidates[m.index].score < tr.recentScore + 0.5 { claimed.insert(m.index) }
                 append(candidates[m.index], time, error: m.error, to: &tr)
                 next.append(tr)
             } else if time - tr.lastTime < (tr.obs.count >= 6 ? maxGap : 2.5 * dt) {

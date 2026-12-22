@@ -34,7 +34,9 @@ struct Demo: Decodable, Sendable {
         app.setup = setup
         await demo.show(screen, app)
         try? await Task.sleep(for: .seconds(1.5))
-        try? Data().write(to: directory.appendingPathComponent("ready"))
+        var note = ""
+        if case .match(let live) = app.screen { note = live.pipeline.diagnosis }
+        try? Data(note.utf8).write(to: directory.appendingPathComponent("ready"))
     }
 
     @MainActor
@@ -62,7 +64,7 @@ struct Demo: Decodable, Sendable {
         switch screen {
         case "live": await wait { (live.snapshot?.time ?? 0) > 6.45 && live.snapshot?.ball != nil }
         case "out": await wait { live.rallies.count == 1 }
-        default: await wait { live.snapshot?.pending != nil }
+        default: await wait { live.snapshot?.pending?.reason == .lineClose }
         }
         live.setPaused(true)
         guard screen == "replay" else { return }

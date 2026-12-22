@@ -14,9 +14,10 @@ status=0
 for screen in ${SCREENS:-setup scoring calibration live out pending replay}; do
   rm -f "$DEMO/ready"
   xcrun simctl launch --terminate-running-process "$DEVICE" com.example.TennisUmpire \
-    -demoScreen "$screen" -demoDirectory "$DEMO" -AppleLanguages "(zh-Hant)" -AppleLocale zh_TW
+    -demoScreen "$screen" -demoDirectory "$DEMO" ${EXTRA_ARGS:-} -AppleLanguages "(zh-Hant)" -AppleLocale zh_TW
   for _ in $(seq 240); do [ -e "$DEMO/ready" ] && break; sleep 1; done
   [ -e "$DEMO/ready" ] || { echo "error: $screen 沒有在時間內準備好"; status=1; }
+  echo "ROW $screen $(cat "$DEMO/ready" 2>/dev/null)"
   xcrun simctl io "$DEVICE" screenshot --type=png "$OUT/$screen.png"
 done
 rm -f "$DEMO/ready"
