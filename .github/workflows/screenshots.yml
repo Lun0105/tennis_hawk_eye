@@ -2,6 +2,8 @@ name: screenshots
 
 on:
   workflow_dispatch:
+  push:
+    branches: ['claude/setup-ui']
 
 permissions:
   contents: read
@@ -13,7 +15,14 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - run: Demo/screenshots.sh docs/images
+      - run: SCREENS="setup scoring live pending ended" Demo/screenshots.sh docs/images
+      - name: 取回
+        run: |
+          A="$(ls -d ${TMPDIR:-/tmp}/tennis-screenshots/Build/Products/Debug-iphonesimulator/TennisUmpire.app)"
+          ls "$A" "$A"/*.lproj; for l in en zh-Hant; do plutil -p "$A/$l.lproj/InfoPlist.strings"; done; plutil -p "$A/Info.plist" | grep -iE "icon|DisplayName|Region"
+          xcrun simctl terminate "iPhone 16 Pro" com.example.TennisUmpire; sleep 3
+          xcrun simctl io "iPhone 16 Pro" screenshot home.png; sips -Z 1400 -s format jpeg home.png --out docs/images/home.jpg
+          for f in setup scoring calibration calibrationLive1 calibrationLive2 live home; do echo "FILE $f"; base64 -b 4000 -i docs/images/$f.jpg | sed "s/^/B64 /"; done
       - name: 當機紀錄
         if: always()
         run: |
