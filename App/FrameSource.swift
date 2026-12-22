@@ -45,7 +45,7 @@ protocol FrameSource: AnyObject {
     func endCalibration()
 }
 
-final class CameraSource: NSObject, FrameSource, AVCaptureVideoDataOutputSampleBufferDelegate {
+final class CameraSource: NSObject, FrameSource, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     var onFrame: ((VideoFrame) -> Void)?
     var onFinish: (() -> Void)?
 
