@@ -18,10 +18,12 @@
 | ![比賽中](docs/images/live.jpg) | ![界外判決](docs/images/out.jpg) |
 | **壓線：請人確認，倒數後採用亮色選項** | **逐球回放：慢動作、逐格、跳到落點** |
 | ![壓線待確認](docs/images/pending.jpg) | ![逐球回放](docs/images/replay.jpg) |
-| **校正：拖四個點，再自動貼線** | **設定：球員、發球順序與機會** |
-| ![校正](docs/images/calibration.jpg) | ![設定](docs/images/setup.jpg) |
-| **計分規則：一局幾分、Deuce、搶七、賽制** | |
-| ![計分規則](docs/images/scoring.jpg) | |
+| **校正：拖四個點，再自動貼線** | |
+| ![校正](docs/images/calibration.jpg) | |
+
+| 設定：規則收成區塊，可儲存成規則組合 | 展開計分：一局幾分、Deuce、搶七、賽制 |
+|---|---|
+| <img src="docs/images/setup.jpg" width="300" alt="設定"> | <img src="docs/images/scoring.jpg" width="300" alt="計分規則"> |
 
 重新產生截圖（需要 Mac）：`Demo/screenshots.sh`
 
