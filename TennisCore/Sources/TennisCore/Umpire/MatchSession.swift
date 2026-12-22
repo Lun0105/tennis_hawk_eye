@@ -1,0 +1,217 @@
+import Foundation
+
+public enum SessionEvent: Equatable, Sendable {
+    case lineCall(LineCall)
+    case serveStarted
+    case decision(Decision, milestones: [MatchMilestone])
+    case pending(PendingDecision)
+    case resumed
+}
+
+/// 供畫面繪製的完整狀態。
+public struct SessionSnapshot: Sendable {
+    public var time = 0.0
+    public var ball: BallObservation?
+    public var trail: [BallObservation] = []
+    public var players: [TrackedPlayer] = []
+    /// 目前（或最近一次）擊球的球員。
+    public var hitterID: Int?
+    public var lastCall: LineCall?
+    public var pending: PendingDecision?
+    public var isRallyActive = false
+    public var match: MatchEngine
+    public var serverSide: CourtSide
+    public var serviceBox: CourtRegion
+}
+
+/// 串起追蹤、落點、裁判與計分。非執行緒安全，請固定在同一個佇列使用。
+public final class MatchSession {
+    public let camera: CameraModel
+    private var tracker: BallTracker
+    private var analyzer: FlightAnalyzer
+    private var playerTracker: PlayerTracker
+    private var referee: Referee
+    public private(set) var match: MatchEngine
+    private var now = 0.0
+    private var hitterID: Int?
+    private var lastCall: LineCall?
+    private var flushed = false
+    /// 測試與現場調校用：輸出每個飛行事件與裁判反應。
+    var debugLog: ((String) -> Void)?
+    var debugTracker: BallTracker { tracker }
+
+    public init(camera: CameraModel, match: MatchEngine, config: Referee.Config = .init()) {
+        self.camera = camera
+        self.match = match
+        tracker = BallTracker(imageWidth: camera.width)
+        analyzer = FlightAnalyzer(camera: camera)
+        playerTracker = PlayerTracker(format: match.rules.format)
+        referee = Referee(format: match.rules.format)
+        referee.config = config
+        prepareServe(delay: 0)
+    }
+
+    private func side(of team: Team) -> CourtSide { team == match.state.nearTeam ? .near : .far }
+    private func team(on side: CourtSide) -> Team { side == .near ? match.state.nearTeam : match.state.nearTeam.other }
+
+    private func prepareServe(delay: Double) {
+        guard match.state.winner == nil else { return }
+        referee.prepareServe(server: side(of: match.servingTeam), court: match.state.serveCourt, notBefore: now + delay)
+    }
+
+    // MARK: 影格輸入
+
+    public func updatePlayers(time: Double, boxes: [ImageRect]) {
+        playerTracker.process(time: time, boxes: boxes, camera: camera)
+    }
+
+    public func process(time: Double, candidates: [BallCandidate]) -> [SessionEvent] {
+        guard time > now else { return [] }
+        now = time
+        tracker.process(time: time, candidates: candidates)
+        guard match.state.winner == nil else { return [] }
+
+        var out: [RefereeOutput] = []
+        let lost = (tracker.current.map { time - $0.time } ?? .infinity) > 0.1
+        if !lost { flushed = false }
+        let flush = lost && !flushed
+        if !lost || flush {
+            if let e = analyzer.analyze(path: tracker.path, pathID: tracker.pathID, flush: flush) {
+                let r = handle(e)
+                debugLog?("\(e) → \(r) [\(referee.phase) hitter \(referee.lastHitter)]")
+                out += r
+            }
+        }
+        if flush { flushed = true }
+        if !lost, ballReturned() { referee.returned(time: time) }
+        let speed = tracker.velocity.length / camera.width
+        out += referee.tick(time: time, ballInFlight: !lost && speed > 0.08)
+        return out.flatMap(consume)
+    }
+
+    private func handle(_ e: FlightEvent) -> [RefereeOutput] {
+        switch e {
+        case .bounce(let b):
+            if let side = b.hitter { markHitter(side: side, near: nil) }
+            return referee.bounce(b, fromOverhead: wasAboveServer(before: b.time))
+        case .kink(let k):
+            guard let p = playerTracker.nearest(toImage: k.imagePosition),
+                  p.box.distance(to: k.imagePosition) < 0.75 * p.box.height else { return [] }
+            markHitter(side: p.side, near: p.id)
+            // 發球擊出後在畫面中必定往下走；向上的是拋球。
+            let overhead = k.after.y > 0 && k.imagePosition.y < p.box.minY + 0.1 * p.box.height
+            return referee.hit(side: p.side, overhead: overhead, time: k.time)
+        }
+    }
+
+    private func wasAboveServer(before t: Double) -> Bool {
+        let server = side(of: match.servingTeam)
+        let boxes = playerTracker.players.filter { $0.side == server }.map(\.box)
+        return tracker.path.contains { o in
+            t - o.time > 0.3 && t - o.time < 1.4 && boxes.contains {
+                o.position.y < $0.minY + 0.1 * $0.height && $0.distance(to: o.position) < 0.8 * $0.height
+            }
+        }
+    }
+
+    /// 不靠深度就能確定的「球已飛回去」：
+    /// - 落在遠端後，影像位置低於網子底部連線，只有近端上空的球才可能如此。
+    /// - 落在近端 0.9 秒後仍在網頂連線以上，表示正往遠端飛（自然彈跳早已落下或出畫面）。
+    private func ballReturned() -> Bool {
+        guard let wait = referee.awaitingReturn, let ball = tracker.current else { return false }
+        let elapsed = ball.time - wait.since, h = Court.halfLength
+        let z = wait.side == .far ? 0.0 : Court.netPostHeight
+        guard let a = camera.project(Vec3(-h, 0, z)), let b = camera.project(Vec3(h, 0, z)) else { return false }
+        let netY = a.y + (b.y - a.y) * (ball.position.x - a.x) / (b.x - a.x)
+        let margin = 0.006 * camera.width
+        return wait.side == .far
+            ? elapsed > 0.25 && ball.position.y > netY + margin
+            : elapsed > 0.9 && ball.position.y < netY - margin
+    }
+
+    private func markHitter(side: CourtSide, near id: Int?) {
+        if let id { hitterID = id; return }
+        let candidates = playerTracker.players.filter { $0.side == side }
+        if candidates.contains(where: { $0.id == hitterID }) { return }
+        hitterID = candidates.first?.id
+    }
+
+    private func consume(_ o: RefereeOutput) -> [SessionEvent] {
+        switch o {
+        case .call(let c):
+            lastCall = c
+            return [.lineCall(c)]
+        case .serveStarted: return [.serveStarted]
+        case .resumed: return [.resumed]
+        case .pending(let p): return [.pending(p)]
+        case .decision(let d): return [settle(d)]
+        }
+    }
+
+    private func settle(_ d: Decision) -> SessionEvent {
+        let milestones: [MatchMilestone]
+        switch d.outcome {
+        case .fault: milestones = match.apply(.fault)
+        case .point(let s): milestones = match.apply(.pointWon(team(on: s)))
+        }
+        prepareServe(delay: 1.5)
+        return .decision(d, milestones: milestones)
+    }
+
+    // MARK: 人工操作
+
+    /// 確認待定判決，或在任何時候直接給定結果。
+    public func resolve(_ outcome: RallyOutcome) -> SessionEvent? {
+        guard match.state.winner == nil else { return nil }
+        return settle(Decision(outcome: outcome, reason: .manual, call: nil))
+    }
+
+    /// 重打：不計分，回到等待發球（失誤次數保留）。
+    public func replay() { prepareServe(delay: 1.0) }
+
+    public func undo() {
+        match.undo()
+        prepareServe(delay: 1.0)
+    }
+
+    /// 改判：把上一個判決換成另一種結果。發球失誤改判為發球方得分以外，
+    /// 若其實比賽應繼續，請用 undo。
+    public func overturnLast() -> SessionEvent? {
+        guard let last = match.events.last else { return nil }
+        switch last {
+        case .pointWon(let t):
+            match.undo()
+            return settle(Decision(outcome: .point(side(of: t.other)), reason: .manual, call: nil))
+        case .fault:
+            undo()
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    public func adjust(_ event: MatchEvent) {
+        match.apply(event)
+        prepareServe(delay: 1.0)
+    }
+
+    public func updateConfig(_ c: Referee.Config) { referee.config = c }
+
+    public var snapshot: SessionSnapshot {
+        var s = SessionSnapshot(match: match, serverSide: side(of: match.servingTeam), serviceBox: referee.serviceBox)
+        s.time = now
+        if let b = tracker.current, now - b.time < 0.12 {
+            s.ball = b
+            s.trail = tracker.path.filter { now - $0.time < 0.6 }
+        }
+        s.players = playerTracker.players
+        s.hitterID = hitterID
+        s.lastCall = lastCall
+        if case .pending(let p) = referee.phase { s.pending = p }
+        switch referee.phase {
+        case .rally, .serveInFlight: s.isRallyActive = true
+        default: break
+        }
+        return s
+    }
+}
