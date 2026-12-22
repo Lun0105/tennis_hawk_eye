@@ -2,11 +2,9 @@ name: screenshots
 
 on:
   workflow_dispatch:
-  push:
-    branches: ['claude/screenshots']
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   screenshots:
@@ -28,10 +26,3 @@ jobs:
         with:
           name: screenshots
           path: docs/images
-      - name: 提交截圖
-        if: github.ref == 'refs/heads/claude/screenshots'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/images
-          git commit -m "更新截圖" && git push
