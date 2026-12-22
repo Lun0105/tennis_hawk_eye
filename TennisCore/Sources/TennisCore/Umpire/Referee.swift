@@ -66,7 +66,8 @@ public struct Referee: Sendable {
     private var bounced = false
     private var lastBounce = -Double.infinity
     private var lastActivity = 0.0
-    private var closeCall: LineCall?
+    /// 還沒定案的壓線球，以及當時是誰打的、是不是發球。
+    private var closeCall: (call: LineCall, hitter: CourtSide, isServe: Bool)?
     private var isServe = false
 
     public init(format: MatchFormat) { self.format = format }
@@ -168,7 +169,7 @@ public struct Referee: Sendable {
             // 高吊球可能超過 2.5 秒才落地；只要還看得到就等，但最多 5 秒。
             let idle = time - lastActivity
             guard idle > config.noReturnDelay, !ballInFlight || idle > 5 else { return [] }
-            if let call = closeCall { return askLine(call, time) }
+            if let c = closeCall { return askLine(c, time) }
             if bounced {
                 return ask(.noReturn, .point(lastHitter), [.point(lastHitter), .point(lastHitter.other)], nil, time)
             }
@@ -207,7 +208,7 @@ public struct Referee: Sendable {
         bounced = true
         lastBounce = call.time
         lastActivity = call.time
-        closeCall = call.verdict == .uncertain ? call : nil
+        closeCall = call.verdict == .uncertain ? (call, lastHitter, isServe) : nil
     }
 
     private mutating func rallyBounce(_ b: BounceEvent, _ hitter: CourtSide?, _ side: CourtSide) -> [RefereeOutput] {
@@ -227,7 +228,7 @@ public struct Referee: Sendable {
 
         if bounced {
             // 第二次落地。落在擊球方半場表示接球方回球未過網以外的情況，仍由擊球方得分。
-            if let call = closeCall { return askLine(call, b.time) }
+            if let c = closeCall { return askLine(c, b.time) }
             return finish(.point(lastHitter), .doubleBounce, nil)
         }
         if side == lastHitter { return finish(.point(lastHitter.other), .net, nil) }
@@ -238,7 +239,11 @@ public struct Referee: Sendable {
         return [.call(call)]
     }
 
-    private mutating func askLine(_ call: LineCall, _ time: Double) -> [RefereeOutput] {
+    private mutating func askLine(_ c: (call: LineCall, hitter: CourtSide, isServe: Bool), _ time: Double) -> [RefereeOutput] {
+        // 落地後對手若有揮拍等動作，會被當成擊球而改掉 lastHitter；得分要算給打出這顆壓線球的人。
+        lastHitter = c.hitter
+        isServe = c.isServe
+        let call = c.call
         let bad: RallyOutcome = isServe ? .fault : .point(lastHitter.other)
         let good: RallyOutcome = .point(lastHitter)
         return ask(.lineClose, call.bestGuessIn ? good : bad, [good, bad], call, time)

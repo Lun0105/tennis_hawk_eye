@@ -91,10 +91,7 @@ final class FramePipeline: @unchecked Sendable {
 
     /// 由來源的影格佇列呼叫；同步執行，處理不及時由相機自動丟格。
     func consume(_ frame: VideoFrame) {
-        if UserDefaults.standard.string(forKey: "demoVariant") == "bgra", let s = bgraCopy(frame) { enqueueForDisplay(s) } else {
-            enqueueForDisplay(frame.sampleBuffer)
-        }
-        diagnosis = "surface=\(CVPixelBufferGetIOSurface(frame.pixelBuffer) != nil) status=\(displayLayer.status.rawValue) ready=\(displayLayer.isReadyForMoreMediaData) error=\(String(describing: displayLayer.error)) bounds=\(displayLayer.bounds)"
+        enqueueForDisplay(frame.sampleBuffer)
         queue.sync {
             latest = frame
             focal = frame.focal ?? focal
@@ -116,18 +113,6 @@ final class FramePipeline: @unchecked Sendable {
 
     private func forwardClipRequests(_ session: MatchSession) {
         for r in session.takeClipRequests() { recorder?.request(r) }
-    }
-
-    var diagnosis = ""
-    private func bgraCopy(_ f: VideoFrame) -> CMSampleBuffer? {
-        var pb: CVPixelBuffer?
-        CVPixelBufferCreate(nil, CVPixelBufferGetWidth(f.pixelBuffer), CVPixelBufferGetHeight(f.pixelBuffer), kCVPixelFormatType_32BGRA,
-                            [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] as CFDictionary, &pb)
-        guard let pb else { return nil }
-        ciContext.render(CIImage(cvPixelBuffer: f.pixelBuffer), to: pb)
-        guard let format = try? CMVideoFormatDescription(imageBuffer: pb) else { return nil }
-        let timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMTime(seconds: f.time, preferredTimescale: 600), decodeTimeStamp: .invalid)
-        return try? CMSampleBuffer(imageBuffer: pb, formatDescription: format, sampleTiming: timing)
     }
 
     private func enqueueForDisplay(_ sample: CMSampleBuffer) {

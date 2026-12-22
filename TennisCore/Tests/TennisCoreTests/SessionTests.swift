@@ -141,6 +141,19 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(outcome(r.tick(time: 15.1, ballInFlight: false))?.outcome, .point(.far))
     }
 
+    /// 壓線球落地後，對手的動作被誤認成擊球：建議得分的人不能因此相反。
+    func testCloseLineKeepsTheHitterAfterFalseHit() {
+        for (y, winner) in [(-11.88, CourtSide.far), (-11.93, .near)] {
+            var r = served()
+            _ = r.bounce(bounce(2.2, 1, y, vy: -15, sigma: 0.1))
+            _ = r.hit(side: .near, overhead: false, time: 2.4)
+            guard case .pending(let p)? = r.tick(time: 6, ballInFlight: false).first else { return XCTFail("應要求確認") }
+            XCTAssertEqual(p.reason, .lineClose)
+            XCTAssertEqual(p.suggested, .point(winner))
+            XCTAssertEqual(p.options, [.point(.far), .point(.near)])
+        }
+    }
+
     func testCloseLineIsInWhenPlayContinues() {
         var r = served()
         _ = r.bounce(bounce(2.2, 1, -11.90, vy: -15, sigma: 0.1))
