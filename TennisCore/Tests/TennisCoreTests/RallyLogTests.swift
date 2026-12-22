@@ -136,6 +136,18 @@ final class RallyLogTests: XCTestCase {
         XCTAssertTrue(s.takeClipRequests().isEmpty)
     }
 
+    /// 兩個時間點太近時不能讓搜尋範圍反轉。
+    func testInferringHitBetweenCloseMarks() {
+        var log = RallyLog()
+        let m = try! MatchEngine(rules: MatchRules(), players: Player.defaults(for: .singles), nearTeam: .a)
+        log.begin(at: 10, match: m)
+        log.add(RallyMark(time: 10, kind: .hit(.a, isServe: true)))
+        log.observe((0..<60).map { BallObservation(time: 10 + Double($0) / 60, position: Vec2(Double($0), 0)) }, now: 11)
+        log.inferHit(by: .b, isServe: false, beforeBounce: 10.15, imageWidth: 1920)
+        log.inferHit(by: .a, isServe: false, beforeBounce: 10.2, imageWidth: 1920)
+        XCTAssertTrue(log.isOpen)
+    }
+
     func testReplayedBallIsKeptWithoutScore() {
         var log = RallyLog()
         let m = try! MatchEngine(rules: MatchRules(), players: Player.defaults(for: .singles), nearTeam: .a)

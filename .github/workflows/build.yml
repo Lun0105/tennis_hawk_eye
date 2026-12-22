@@ -39,3 +39,6 @@ jobs:
       - uses: actions/checkout@v5
       - run: swift test --parallel
         working-directory: TennisCore
+      - name: 回放片段與影格對齊（實際編碼器）
+        run: swift test --skip-build --filter ClipRecorderTests
+        working-directory: TennisCore

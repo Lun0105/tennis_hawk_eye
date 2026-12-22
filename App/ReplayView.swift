@@ -189,23 +189,27 @@ private struct ScrubBar: View {
         GeometryReader { geo in
             let width = geo.size.width
             Canvas { ctx, size in
-                func x(_ t: Double) -> Double { (t - range.lowerBound) / length * size.width }
-                let bar = CGRect(x: 0, y: size.height / 2 - 2, width: size.width, height: 4)
+                let mid = size.height / 2
+                func x(_ t: Double) -> CGFloat { CGFloat((t - range.lowerBound) / length) * size.width }
+                let bar = CGRect(x: 0, y: mid - 2, width: size.width, height: 4)
                 ctx.fill(Path(roundedRect: bar, cornerRadius: 2), with: .color(.white.opacity(0.25)))
                 for m in record.marks where range.contains(m.time) {
+                    let center = CGRect(x: x(m.time), y: mid, width: 0, height: 0)
                     switch m.kind {
                     case .hit:
-                        ctx.fill(Path(ellipseIn: CGRect(x: x(m.time) - 4, y: size.height / 2 - 4, width: 8, height: 8)), with: .color(Theme.ball))
+                        ctx.fill(Path(ellipseIn: center.insetBy(dx: -4, dy: -4)), with: .color(Theme.ball))
                     case .bounce(let c):
-                        ctx.fill(Path(CGRect(x: x(m.time) - 1.5, y: size.height / 2 - 9, width: 3, height: 18)), with: .color(c?.color ?? .white))
+                        ctx.fill(Path(center.insetBy(dx: -1.5, dy: -9)), with: .color(c?.color ?? .white))
                     }
                 }
-                let head = CGRect(x: min(max(x(time), 0), size.width) - 1, y: 0, width: 2, height: size.height)
+                let headX = min(max(x(time), 0), size.width)
+                let head = CGRect(x: headX - 1, y: 0, width: 2, height: size.height)
                 ctx.fill(Path(head), with: .color(.white))
             }
             .contentShape(.rect(cornerRadius: 0))
             .gesture(DragGesture(minimumDistance: 0).onChanged { g in
-                seek(range.lowerBound + min(max(g.location.x / max(width, 1), 0), 1) * length)
+                let k = Double(min(max(g.location.x / max(width, 1), 0), 1))
+                seek(range.lowerBound + k * length)
             })
         }
         .frame(height: 30)

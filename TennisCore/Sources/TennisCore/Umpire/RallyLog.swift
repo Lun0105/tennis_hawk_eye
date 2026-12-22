@@ -162,6 +162,7 @@ public struct RallyLog: Sendable {
 
     /// 前後各 0.1 秒的影像速度差最大之處；擊球時球常被球員擋住，因此允許中間有空缺。
     private func sharpestTurn(from: Double, to: Double, minimum: Double) -> (Double, Vec2)? {
+        guard from < to else { return nil }
         let s = buffer[buffer.partitioningIndex { $0.time >= from }..<buffer.partitioningIndex { $0.time > to }]
         guard s.count >= 6 else { return nil }
         func velocity(_ o: ArraySlice<BallObservation>) -> Vec2? {
