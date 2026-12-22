@@ -162,7 +162,7 @@ final class CameraSource: NSObject, FrameSource, AVCaptureVideoDataOutputSampleB
             if fx > 100 { focal = Double(fx) }
         }
         onFrame?(VideoFrame(sampleBuffer: sampleBuffer, pixelBuffer: pixels,
-                            time: CMSampleBufferGetPresentationTimestamp(sampleBuffer).seconds, focal: focal))
+                            time: CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds, focal: focal))
     }
 }
 
@@ -221,7 +221,7 @@ final class VideoFileSource: FrameSource, @unchecked Sendable {
         var first = true
         while let sample = output?.copyNextSampleBuffer() {
             guard let pixels = CMSampleBufferGetImageBuffer(sample) else { continue }
-            let time = CMSampleBufferGetPresentationTimestamp(sample).seconds
+            let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
             if !first {
                 // 校正期間停在目前這一格。
                 while lock.withLock({ paused && !stopped }) { Thread.sleep(forTimeInterval: 0.03) }
