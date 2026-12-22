@@ -58,7 +58,7 @@ struct LiveView: View {
                     .padding(.horizontal, 24).padding(.vertical, 12)
                     .background(.regularMaterial, in: .rect(cornerRadius: 16))
             } else if let p = s.pending {
-                PendingPanel(pending: p, snapshot: s, format: live.setup.format, review: live.canReplay && live.rallies.last?.status == .pending ? live.beginReview : nil) { live.resolve($0) }
+                PendingPanel(pending: p, snapshot: s, format: live.setup.format, review: live.canReplay && live.rallies.last?.status == .pending ? { live.beginReview() } : nil) { live.resolve($0) }
             } else if let b = live.banner {
                 Text(b).font(.title3.weight(.semibold))
                     .padding(.horizontal, 16).padding(.vertical, 8)
@@ -93,7 +93,7 @@ struct LiveView: View {
             Button { live.overturn() } label: { Label("改判上一球", systemImage: "arrow.left.arrow.right") }
                 .disabled(s.match.events.isEmpty)
             if live.canReplay {
-                Button(action: live.beginReview) { Label("回放", systemImage: "play.rectangle") }
+                Button { live.beginReview() } label: { Label("回放", systemImage: "play.rectangle") }
                     .disabled(live.rallies.isEmpty)
             }
             Spacer()
