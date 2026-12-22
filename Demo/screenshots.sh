@@ -18,8 +18,9 @@ for screen in ${SCREENS:-setup scoring calibration live out pending replay}; do
   for _ in $(seq 240); do [ -e "$DEMO/ready" ] && break; sleep 1; done
   [ -e "$DEMO/ready" ] || { echo "error: $screen 沒有在時間內準備好"; status=1; }
   xcrun simctl io "$DEVICE" screenshot --type=png "$BUILD/$screen.png"
-  # 模擬器截圖固定是直向，轉成 app 實際的橫向。
-  sips -r 270 -Z 1600 -s format jpeg -s formatOptions 85 "$BUILD/$screen.png" --out "$OUT/$screen.jpg" >/dev/null
+  # 模擬器截圖固定是直向；比賽畫面為橫式，要轉回來。
+  case "$screen" in setup|scoring|ended) rotate=0 ;; *) rotate=270 ;; esac
+  sips -r $rotate -Z 1600 -s format jpeg -s formatOptions 85 "$BUILD/$screen.png" --out "$OUT/$screen.jpg" >/dev/null
 done
 rm -f "$DEMO/ready"
 exit $status

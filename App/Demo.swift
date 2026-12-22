@@ -18,6 +18,8 @@ struct Demo: Decodable, Sendable {
     /// 以示範影片代替相機，檢查校正時的即時畫面。
     static var isLiveCalibration: Bool { screen?.hasPrefix("calibrationLive") == true }
 
+    static var expandedPanels: Set<SetupView.Panel> { screen == "scoring" ? [.scoring] : [] }
+
     private static var screen: String? { UserDefaults.standard.string(forKey: "demoScreen") }
     private static var directory: URL { URL(fileURLWithPath: UserDefaults.standard.string(forKey: "demoDirectory") ?? "/") }
 
@@ -45,7 +47,7 @@ struct Demo: Decodable, Sendable {
         if screen == "setup" { return }
         if screen == "scoring" {
             try? await Task.sleep(for: .seconds(1))
-            Self.form?.scrollToItem(at: IndexPath(item: 0, section: 2), at: .top, animated: false)
+            Self.form?.scrollToItem(at: IndexPath(item: 0, section: 1), at: .top, animated: false)
             return
         }
         app.start(with: .video(Self.directory.appendingPathComponent("demo.mp4")))
@@ -70,11 +72,12 @@ struct Demo: Decodable, Sendable {
 
         live.finishCalibration(calibration)
         switch screen {
-        case "live": await wait { (live.snapshot?.time ?? 0) > 6.45 && live.snapshot?.ball != nil }
+        case "live", "ended": await wait { (live.snapshot?.time ?? 0) > 6.45 && live.snapshot?.ball != nil }
         case "out": await wait { live.banner?.contains("界外") == true }
         default: await wait { live.snapshot?.pending?.reason == .lineClose }
         }
         live.setPaused(true)
+        if screen == "ended" { app.endMatch(); return } // 檢查結束後是否轉回直式
         guard screen == "replay" else { return }
         live.beginReview()
         await wait { live.replayPlayer.isPlaying }

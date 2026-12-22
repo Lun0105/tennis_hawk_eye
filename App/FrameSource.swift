@@ -92,7 +92,7 @@ final class CameraSource: NSObject, FrameSource, AVCaptureVideoDataOutputSampleB
         output.alwaysDiscardsLateVideoFrames = true
         output.setSampleBufferDelegate(self, queue: frameQueue)
         if let c = output.connection(with: .video) {
-            // App 只支援 landscapeRight，等於後鏡頭感光元件的原生方向，不需旋轉。
+            // 比賽畫面固定為 landscapeRight，等於後鏡頭感光元件的原生方向，不需旋轉。
             if c.isVideoRotationAngleSupported(0) { c.videoRotationAngle = 0 }
             // 防手震會移動畫面，讓校正失效。
             if c.isVideoStabilizationSupported { c.preferredVideoStabilizationMode = .off }

@@ -34,14 +34,33 @@ struct LiveView: View {
                 hud(s)
             }
         }
+        .overlay(alignment: .topTrailing) { closeButton }
         .background(.black)
         .statusBarHidden()
         .fullScreenCover(isPresented: $live.isReviewing, onDismiss: { live.endReview() }) { ReplayView(live: live) }
         .persistentSystemOverlays(.hidden)
-        .confirmationDialog("結束這場比賽？分數與回放都不會保留。", isPresented: $confirmsEnd, titleVisibility: .visible) {
+        .alert("結束這場比賽？", isPresented: $confirmsEnd) {
             Button("結束比賽", role: .destructive) { app.endMatch() }
-            Button("繼續", role: .cancel) {}
+            Button("繼續比賽", role: .cancel) {}
+        } message: {
+            Text("分數與回放都不會保留。")
         }
+    }
+
+    /// 隨時可按；會先確認，避免誤觸而失去分數。
+    private var closeButton: some View {
+        Button { confirmsEnd = true } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .background(.black.opacity(0.55), in: .circle)
+                .overlay(Circle().strokeBorder(.white.opacity(0.25)))
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 10)
+        .padding(.trailing, 8)
+        .accessibilityLabel("結束比賽")
     }
 
     private func hud(_ s: SessionSnapshot) -> some View {
@@ -49,7 +68,7 @@ struct LiveView: View {
             HStack(alignment: .top) {
                 Scoreboard(match: s.match) { live.givePoint(to: $0) }
                 Spacer()
-                notices
+                notices.padding(.trailing, 52) // 讓開右上角的叉叉
             }
             Spacer()
             if let w = s.match.state.winner {
@@ -97,7 +116,7 @@ struct LiveView: View {
                     .disabled(live.rallies.isEmpty)
             }
             Spacer()
-            Button { live.resolve(.fault) } label: { Label("失誤", systemImage: "xmark") }
+            Button { live.resolve(.fault) } label: { Label("失誤", systemImage: "exclamationmark.circle") }
             Button { live.replay() } label: { Label("重打", systemImage: "repeat") }
             Menu {
                 Menu("更換發球員") {
@@ -106,8 +125,6 @@ struct LiveView: View {
                 Button("兩隊交換場地") { live.adjust(.swapEnds) }
                 Button("換另一個發球區") { live.adjust(.toggleServeCourt) }
                 Button("重新校正球場") { Task { await live.calibrate() } }
-                Divider()
-                Button("結束比賽", role: .destructive) { confirmsEnd = true }
             } label: {
                 Label("更多", systemImage: "ellipsis")
             }
