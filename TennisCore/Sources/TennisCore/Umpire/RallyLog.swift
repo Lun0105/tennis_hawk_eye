@@ -223,10 +223,11 @@ public struct RallyLog: Sendable {
         revision += 1
     }
 
-    mutating func markReplayed(now: Double) {
+    mutating func markReplayed(_ d: Decision? = nil, now: Double) {
         guard var r = open else { return }
         open = nil
-        r.end = endTime(r, .manual, now)
+        r.end = endTime(r, d?.reason ?? .manual, now)
+        r.decision = d
         r.status = .replayed
         publish(r)
     }

@@ -47,6 +47,7 @@ public struct MatchSetup: Codable, Equatable, Sendable {
         }
     }
     public var serveAttempts: Int { get { rules.serveAttempts } set { rules.serveAttempts = newValue } }
+    public var netServeReplays: Bool { get { rules.netServeReplays ?? false } set { rules.netServeReplays = newValue ? true : nil } }
     public var switchEnds: Bool { get { rules.switchEnds } set { rules.switchEnds = newValue } }
     public var pointsPerEndSwitch: Int { get { rules.pointsPerEndSwitch } set { rules.pointsPerEndSwitch = newValue } }
 

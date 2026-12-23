@@ -144,7 +144,7 @@ struct SetupView: View {
     private var serveSummary: String {
         let s = model.setup
         let first = s.players.first { $0.id == s.firstServer }.map(name) ?? ""
-        return "\(first) 先發 · 每分 \(s.serveAttempts) 次機會"
+        return "\(first) 先發 · 每分 \(s.serveAttempts) 次機會" + (s.netServeReplays ? " · 掛網重發" : "")
     }
 
     private var judgingSummary: String {
@@ -200,9 +200,10 @@ struct SetupView: View {
                     ForEach(value.secondServerChoices) { Text(name($0)).tag($0.id) }
                 }
             }
-            Stepper(value: setup.serveAttempts, in: 1...3) {
+            Stepper(value: setup.serveAttempts, in: 1...5) {
                 LabeledContent("每分發球機會", value: "\(value.serveAttempts) 次")
             }
+            Toggle("發球掛網重發，不扣機會", isOn: setup.netServeReplays)
             Text("順序：" + value.rules.serveOrder.compactMap { id in value.players.first { $0.id == id } }.map(name).joined(separator: " → "))
                 .font(.footnote).foregroundStyle(.secondary)
         }

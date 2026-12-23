@@ -2,12 +2,13 @@ import XCTest
 @testable import TennisCore
 
 final class RallyLogTests: XCTestCase {
-    private func session(attempts: Int = 2, delay: Double = 10, near: Team = .b, seed: UInt64 = 5) throws -> (MatchSession, SimCamera, SeededRandom) {
+    private func session(attempts: Int = 2, netReplays: Bool = false, delay: Double = 10, near: Team = .b, seed: UInt64 = 5) throws -> (MatchSession, SimCamera, SeededRandom) {
         var rng = SeededRandom(seed)
         let sim = SimCamera(height: 3, behind: 6.4, x: 1.0)
         let cam = try sim.calibrated(clickError: 0.4, rng: &rng)
         var rules = MatchRules()
         rules.serveAttempts = attempts
+        rules.netServeReplays = netReplays
         let match = try MatchEngine(rules: rules, players: Player.defaults(for: .singles), nearTeam: near)
         var c = Referee.Config()
         c.autoAcceptDelay = delay
@@ -22,7 +23,7 @@ final class RallyLogTests: XCTestCase {
 
     /// 發球失誤達設定的次數才結束回合，並判給接發方。
     func testServeFaultLimitEndsThePoint() throws {
-        for attempts in 1...3 {
+        for attempts in 1...4 {
             var (s, sim, rng) = try session(attempts: attempts)
             var offset = 0.0
             for k in 1...attempts {
@@ -162,5 +163,31 @@ final class RallyLogTests: XCTestCase {
         XCTAssertEqual(log.takeRequests(), [ClipRequest(id: 1, start: 8, end: 13)])
         XCTAssertEqual(log.records[0].mark(after: 10)?.time, 10.6)
         XCTAssertEqual(log.records[0].mark(before: 10.6)?.time, 10)
+    }
+
+    /// 發球掛網：依規則重發時不扣機會、不計分，並可接著發下一球；關閉時算失誤。
+    func testNetServeReplayKeepsTheAttempt() throws {
+        var replayed = 0
+        for replays in [true, false] {
+            for seed in 1...6 {
+                var (s, sim, rng) = try session(netReplays: replays, seed: UInt64(seed))
+                let net = RallySimulator(serveFrom: Vec3(-1, 11.9, 2.7),
+                                         shots: [Shot(side: .far, target: Vec2(2, -2), flight: 0.75, spin: 0.1, end: .dead, hitsNet: true)])
+                let events = net.run(s, sim, tail: 5, rng: &rng)
+                if replays {
+                    XCTAssertEqual(s.match.state.faults, 0)
+                    XCTAssertEqual(s.match.state.points, [0, 0])
+                    guard events.contains(.serveReplayed) else { continue }
+                    replayed += 1
+                    XCTAssertEqual(s.log.records.last?.status, .replayed)
+                    XCTAssertEqual(Phrases.result(s.log.records.last!, in: s.match), Phrases.netServeReplay)
+                    _ = farServe(long: true).run(s, sim, tail: 5, offset: net.end + 5.1, rng: &rng)
+                    XCTAssertEqual(s.match.state.faults, 1)
+                } else {
+                    XCTAssertFalse(events.contains(.serveReplayed))
+                }
+            }
+        }
+        XCTAssertGreaterThanOrEqual(replayed, 5, "掛網的發球應該大多認得出來")
     }
 }

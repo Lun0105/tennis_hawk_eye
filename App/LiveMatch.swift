@@ -159,6 +159,8 @@ final class LiveMatch {
                 landings = []
             case .decision(let d, _):
                 show(Phrases.banner(d, near: nearTeamBefore(d, s), match: s.match))
+            case .serveReplayed:
+                show(Phrases.netServeReplay)
             case .pending, .resumed:
                 break
             }

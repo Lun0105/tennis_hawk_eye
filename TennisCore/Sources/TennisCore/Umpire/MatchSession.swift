@@ -6,6 +6,8 @@ public enum SessionEvent: Equatable, Sendable {
     case decision(Decision, milestones: [MatchMilestone])
     case pending(PendingDecision)
     case resumed
+    /// 發球掛網，依規則重發：不計失誤也不計分。
+    case serveReplayed
 }
 
 /// 供畫面繪製的完整狀態。
@@ -180,7 +182,13 @@ public final class MatchSession {
         case .pending(let p):
             log.markPending(p, now: now)
             return [.pending(p)]
-        case .decision(let d): return [settle(d)]
+        case .decision(let d):
+            if d.reason == .serveNet, d.outcome == .fault, match.rules.netServeReplays == true {
+                log.markReplayed(d, now: now)
+                prepareServe(delay: 1.5)
+                return [.serveReplayed]
+            }
+            return [settle(d)]
         }
     }
 

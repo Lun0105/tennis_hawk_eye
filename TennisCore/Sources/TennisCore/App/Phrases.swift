@@ -43,9 +43,11 @@ public enum Phrases {
         let court = m.state.serveCourt == .deuce ? "右區" : "左區"
         let n = m.rules.serveAttempts
         guard n > 1 else { return "\(m.server.name) 發球 · \(court)" }
-        let ordinal = ["第一發", "第二發", "第三發"][min(m.state.faults, 2)]
-        return "\(m.server.name) \(ordinal) · \(court)"
+        return "\(m.server.name) \(ordinal(m.state.faults + 1)) · \(court)"
     }
+
+    /// 第幾發；一分可設定的發球機會最多 5 次。
+    private static func ordinal(_ n: Int) -> String { "第\(["一", "二", "三", "四", "五"][min(max(n, 1), 5) - 1])發" }
 
     /// 發球機會用完時的說法。
     static func faultLimit(_ m: MatchEngine) -> String {
@@ -60,14 +62,14 @@ public enum Phrases {
 
     public static func title(_ r: RallyRecord, in m: MatchEngine) -> String {
         let n = m.rules.serveAttempts
-        return "第 \(r.point) 分" + (n > 1 ? " · 第\(["一", "二", "三"][min(r.attempt, 3) - 1])發" : "")
+        return "第 \(r.point) 分" + (n > 1 ? " · " + ordinal(r.attempt) : "")
     }
 
     /// 這一球如何結束；回合有結束時一定會寫出得分的隊伍。
     public static func result(_ r: RallyRecord, in m: MatchEngine) -> String {
         switch r.status {
         case .pending: return "等待確認"
-        case .replayed: return "重打，不計分"
+        case .replayed: return r.decision?.reason == .serveNet ? netServeReplay : "重打，不計分"
         case .revoked: return "判決已復原"
         case .decided: break
         }
@@ -89,6 +91,8 @@ public enum Phrases {
         return m.state.faults > 0 ? "發球失誤 · \(why) · 還有 \(left) 次機會" : "回合結束 · \(why) · \(faultLimit(m))"
     }
 
+    public static let netServeReplay = "發球掛網 · 重發，不扣機會"
+
     public static func mark(_ k: RallyMark, in m: MatchEngine) -> String {
         switch k.kind {
         case .hit(let t, let isServe): return "\(name(of: t, in: m)) \(isServe ? "發球" : "擊球")"
@@ -99,6 +103,7 @@ public enum Phrases {
     /// 語音播報；沒有需要說的則為 nil。match 為事件發生後的狀態。
     public static func speech(for e: SessionEvent, match m: MatchEngine) -> String? {
         switch e {
+        case .serveReplayed: return "掛網，重發"
         case .pending(let p):
             // 沒有回擊會在一兩秒內自動給分，不必打斷。
             return p.reason == .noReturn ? nil : reason(p.reason)

@@ -122,4 +122,17 @@ final class ScoringTests: XCTestCase {
         e.apply(.toggleServeCourt); XCTAssertEqual(e.state.serveCourt, .deuce)
         points(&e, "a"); XCTAssertEqual(e.state.serveCourt, .deuce)
     }
+
+    /// 練習賽規則：一局 6 分、平分後領先 2 分、每 2 分換發球、每分 4 次機會。
+    func testPracticeGame() throws {
+        var e = try engine { $0.system = .rally; $0.rally.pointsPerGame = 6; $0.serveAttempts = 4; $0.switchEnds = false }
+        for _ in 0..<3 { e.apply(.fault) }
+        XCTAssertEqual(e.state.points, [0, 0]); XCTAssertEqual(e.state.faults, 3)
+        XCTAssertTrue(Phrases.serveStatus(e).contains("第四發"))
+        e.apply(.fault); XCTAssertEqual(e.state.points, [0, 1]); XCTAssertEqual(e.state.serverID, 0)
+        points(&e, "a"); XCTAssertEqual(e.state.serverID, 1)
+        points(&e, "abababab"); XCTAssertEqual(e.state.points, [5, 5]); XCTAssertNil(e.state.winner)
+        points(&e, "a"); XCTAssertNil(e.state.winner)
+        points(&e, "a"); XCTAssertEqual(e.state.winner, .a)
+    }
 }
