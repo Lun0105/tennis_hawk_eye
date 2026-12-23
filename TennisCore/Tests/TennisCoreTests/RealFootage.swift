@@ -12,6 +12,8 @@ final class RealFootage: XCTestCase {
         var landmarks: [String: [Double]]
         /// 影格 → 人形框 [minX, minY, maxX, maxY]
         var people: [String: [[Double]]]
+        /// 練習賽：單打、一局 6 分領先 2 分、每 2 分換發球、4 次機會、掛網重發、不換邊。
+        var practice: Bool?
         struct Clip: Decodable { var from: Int, to: Int, nearServes: Bool?, ad: Bool?, rate: Double? }
     }
 
@@ -74,7 +76,13 @@ final class RealFootage: XCTestCase {
                 var rules = MatchRules()
                 rules.format = .doubles
                 rules.serveOrder = clip.nearServes == false ? [2, 0, 3, 1] : [0, 2, 1, 3]
-                let players = (0..<4).map { Player(id: $0, name: "\($0)", team: $0 < 2 ? .a : .b) }
+                var players = (0..<4).map { Player(id: $0, name: "\($0)", team: $0 < 2 ? .a : .b) }
+                if c.practice == true {
+                    rules.format = .singles; rules.system = .rally; rules.rally.pointsPerGame = 6
+                    rules.serveAttempts = 4; rules.netServeReplays = true; rules.switchEnds = false
+                    rules.serveOrder = clip.nearServes == false ? [1, 0] : [0, 1]
+                    players = Player.defaults(for: .singles)
+                }
                 var match = try MatchEngine(rules: rules, players: players, nearTeam: .a)
                 if clip.ad == true { _ = match.apply(.pointWon(.a)) }
                 let session = MatchSession(camera: camera, match: match)
