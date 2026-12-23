@@ -1,0 +1,19 @@
+name: vision-probe
+on:
+  push:
+    branches: ['claude/vision-probe']
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: vision-probe
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-14, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: xcrun swiftc -O probe/main.swift -o /tmp/probe
+      - run: /tmp/probe testing_data/videoplayback.mp4
