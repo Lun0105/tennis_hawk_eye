@@ -69,6 +69,16 @@ final class FramePipeline: @unchecked Sendable {
         }
     }
 
+    /// 影片播完：把最後一球判讀完。
+    func finish() {
+        queue.async {
+            guard let s = self.session else { return }
+            let events = s.finish()
+            self.forwardClipRequests(s)
+            self.publish(events: events, force: true)
+        }
+    }
+
     func perform(_ action: @escaping (MatchSession) -> SessionEvent?) {
         queue.async {
             guard let s = self.session else { return }

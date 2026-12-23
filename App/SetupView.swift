@@ -144,7 +144,7 @@ struct SetupView: View {
     private var serveSummary: String {
         let s = model.setup
         let first = s.players.first { $0.id == s.firstServer }.map(name) ?? ""
-        return "\(first) 先發 · 每分 \(s.serveAttempts) 次機會" + (s.netServeReplays ? " · 掛網重發" : "")
+        return "\(first) 先發 · 每分 \(s.serveAttempts) 次機會" + (s.replaysLets ? "" : " · 擦網不重發")
     }
 
     private var judgingSummary: String {
@@ -154,7 +154,7 @@ struct SetupView: View {
 
     private var cameraSummary: String {
         let s = model.setup
-        return (s.lens == .wide ? "1x" : "0.5x") + (s.resolution == .uhd ? " · 4K" : " · 1080p") + (s.recordsReplay ? " · 錄影供回放" : " · 不錄影")
+        return ["0.8x", "1x", "0.5x"][s.lens == .medium ? 0 : s.lens == .wide ? 1 : 2] + (s.resolution == .uhd ? " · 4K" : " · 1080p") + (s.recordsReplay ? " · 錄影供回放" : " · 不錄影")
     }
 
     private func importVideo(_ item: PhotosPickerItem) async {
@@ -203,7 +203,7 @@ struct SetupView: View {
             Stepper(value: setup.serveAttempts, in: 1...5) {
                 LabeledContent("每分發球機會", value: "\(value.serveAttempts) 次")
             }
-            Toggle("發球掛網重發，不扣機會", isOn: setup.netServeReplays)
+            Toggle("發球擦網重發，不扣機會", isOn: setup.replaysLets)
             Text("順序：" + value.rules.serveOrder.compactMap { id in value.players.first { $0.id == id } }.map(name).joined(separator: " → "))
                 .font(.footnote).foregroundStyle(.secondary)
         }
@@ -295,12 +295,15 @@ struct SetupView: View {
             Text("一定要人確認").tag(0.0)
         }
         Toggle("語音報分", isOn: setup.speaks)
+        Text("鏡頭低於 2 公尺時不會停下來確認：先推測比分，再依下一次發球自動更正。")
+            .font(.footnote).foregroundStyle(.secondary)
     }
 
     @ViewBuilder
     private func cameraRows(_ setup: Binding<MatchSetup>) -> some View {
         Picker("鏡頭", selection: setup.lens) {
-            Text("1x（較準）").tag(MatchSetup.Lens.wide)
+            Text("0.8x（建議）").tag(MatchSetup.Lens.medium)
+            Text("1x（高腳架）").tag(MatchSetup.Lens.wide)
             Text("0.5x（距離不夠時）").tag(MatchSetup.Lens.ultraWide)
         }
         Picker("解析度", selection: setup.resolution) {

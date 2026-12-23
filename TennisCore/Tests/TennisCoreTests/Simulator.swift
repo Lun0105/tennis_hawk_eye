@@ -22,9 +22,9 @@ struct SimCamera {
     var position: Vec3, target: Vec3, focal: Double, width: Double, height: Double
 
     /// fov 為水平視角（度）；iPhone 主鏡頭錄影約 65–70 度。
-    init(height h: Double, behind: Double, x: Double = 0, width: Double = 1920, fov: Double = 68) {
+    init(height h: Double, behind: Double, x: Double = 0, width: Double = 1920, fov: Double = 68, aim: Double = 0) {
         position = Vec3(x, -Court.halfLength - behind, h)
-        target = Vec3(0, 1, 0)
+        target = Vec3(0, 1, aim)
         self.width = width; height = width * 9 / 16
         focal = width / 2 / tan(fov / 2 * .pi / 180)
     }

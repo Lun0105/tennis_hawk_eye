@@ -17,6 +17,7 @@ public enum Phrases {
         switch r {
         case .serveOut: return "發球出界"
         case .serveNet: return "發球掛網"
+        case .netCord: return "發球擦網"
         case .out: return "出界"
         case .net: return "未過網"
         case .doubleBounce: return "兩次落地"
@@ -69,29 +70,31 @@ public enum Phrases {
     public static func result(_ r: RallyRecord, in m: MatchEngine) -> String {
         switch r.status {
         case .pending: return "等待確認"
-        case .replayed: return r.decision?.reason == .serveNet ? netServeReplay : "重打，不計分"
+        case .replayed: return r.decision?.reason == .netCord ? letReplay : "重打，不計分"
         case .revoked: return "判決已復原"
         case .decided: break
         }
         guard let d = r.decision else { return "" }
+        let guess = d.isGuess ? "推測 · " : ""
         var why = d.call.map { $0.verdict == .uncertain ? reason(d.reason) : call($0) } ?? reason(d.reason)
         if d.reason == .lineClose { why = "壓線" }
         if let w = r.winner {
             let limit = d.outcome == .fault && m.rules.serveAttempts > 1 ? "\(faultLimit(m)) · " : ""
-            return "\(limit)\(why) · \(name(of: w, in: m)) 得分"
+            return "\(guess)\(limit)\(why) · \(name(of: w, in: m)) 得分"
         }
-        return "發球失誤 · \(why) · 還有 \(m.rules.serveAttempts - r.attempt) 次機會"
+        return "\(guess)發球失誤 · \(why) · 還有 \(m.rules.serveAttempts - r.attempt) 次機會"
     }
 
     /// 判決當下的橫幅；一分結束時明確寫出「回合結束」。match 為判決後的狀態。
     public static func banner(_ d: Decision, near: Team, match m: MatchEngine) -> String {
         let why = d.call.flatMap { $0.verdict == .out ? call($0) : nil } ?? reason(d.reason)
-        guard d.outcome == .fault else { return "回合結束 · \(why) · \(outcome(d.outcome, near: near, in: m))" }
+        let guess = d.isGuess ? "推測 · " : ""
+        guard d.outcome == .fault else { return "\(guess)回合結束 · \(why) · \(outcome(d.outcome, near: near, in: m))" }
         let left = m.rules.serveAttempts - m.state.faults
-        return m.state.faults > 0 ? "發球失誤 · \(why) · 還有 \(left) 次機會" : "回合結束 · \(why) · \(faultLimit(m))"
+        return guess + (m.state.faults > 0 ? "發球失誤 · \(why) · 還有 \(left) 次機會" : "回合結束 · \(why) · \(faultLimit(m))")
     }
 
-    public static let netServeReplay = "發球掛網 · 重發，不扣機會"
+    public static let letReplay = "發球擦網 · 重發，不扣機會"
 
     public static func mark(_ k: RallyMark, in m: MatchEngine) -> String {
         switch k.kind {
@@ -103,7 +106,8 @@ public enum Phrases {
     /// 語音播報；沒有需要說的則為 nil。match 為事件發生後的狀態。
     public static func speech(for e: SessionEvent, match m: MatchEngine) -> String? {
         switch e {
-        case .serveReplayed: return "掛網，重發"
+        case .serveReplayed: return "擦網，重發"
+        case .corrected(let score): return score ? "更正比分，\(m.spokenScore)" : "更正前面的判決"
         case .pending(let p):
             // 沒有回擊會在一兩秒內自動給分，不必打斷。
             return p.reason == .noReturn ? nil : reason(p.reason)

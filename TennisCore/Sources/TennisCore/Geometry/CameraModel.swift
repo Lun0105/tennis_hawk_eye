@@ -57,6 +57,12 @@ public struct CameraModel: Equatable, Sendable {
         return Vec2(c.x + dir.x * s, c.y + dir.y * s)
     }
 
+    /// 影像點對應的視線方向（單位向量，球場座標）。
+    func ray(_ p: Vec2) -> Vec3 {
+        let d = r0 * ((p.x - width / 2) / focal) + r1 * ((p.y - height / 2) / focal) + r2
+        return d * (1 / d.length)
+    }
+
     /// 球在該位置的影像直徑（像素）。
     public func ballDiameter(at p: Vec3) -> Double {
         focal * 2 * Court.ballRadius / max(depth(p), 0.5)

@@ -79,7 +79,7 @@ final class RealFootage: XCTestCase {
                 var players = (0..<4).map { Player(id: $0, name: "\($0)", team: $0 < 2 ? .a : .b) }
                 if c.practice == true {
                     rules.format = .singles; rules.system = .rally; rules.rally.pointsPerGame = 6
-                    rules.serveAttempts = 4; rules.netServeReplays = true; rules.switchEnds = false
+                    rules.serveAttempts = 4; rules.switchEnds = false
                     rules.serveOrder = clip.nearServes == false ? [1, 0] : [0, 1]
                     players = Player.defaults(for: .singles)
                 }
@@ -161,8 +161,8 @@ final class RealFootage: XCTestCase {
         let frames = try JSONDecoder().decode([[[Double]]?].self, from: Data(contentsOf: URL(fileURLWithPath: v)))
         var rules = MatchRules()
         rules.format = .singles; rules.system = .rally; rules.rally.pointsPerGame = 6
-        rules.serveAttempts = 4; rules.netServeReplays = true; rules.switchEnds = false
-        rules.serveOrder = c.clips[0].nearServes == false ? [1, 0] : [0, 1]
+        rules.serveAttempts = 4; rules.switchEnds = false
+        rules.serveOrder = e["REAL_FIRST"] == "F" ? [1, 0] : [0, 1]
         let session = MatchSession(camera: try court(c), match: try MatchEngine(rules: rules, players: Player.defaults(for: .singles), nearTeam: .a))
         var events: [[String: Any]] = [], ball: [String: [Double]] = [:], f = 0
         session.debugLog = { events.append(["f": f, "e": $0]) }
@@ -180,8 +180,68 @@ final class RealFootage: XCTestCase {
             }
             f += 1
         }
+        _ = session.finish()
         try JSONSerialization.data(withJSONObject: ["events": events, "ball": ball]).write(to: URL(fileURLWithPath: o))
         print("ROW \(f) 格，有球 \(ball.count)，比數 \(session.match.state)")
+    }
+
+    /// 一次評估多局：REAL_GAMES 為 JSON，每局含候選點、球場設定、先發方與標準答案。
+    func testSequence() throws {
+        struct Game: Decodable { var name: String, candidates: String, config: String, first: String, winners: String, serves: [Serve] }
+        struct Serve: Decodable { var t: Double, o: String }
+        guard let g = ProcessInfo.processInfo.environment["REAL_GAMES"] else { throw XCTSkip("未提供影片") }
+        for game in try JSONDecoder().decode([Game].self, from: Data(contentsOf: URL(fileURLWithPath: g))) {
+            let c = try JSONDecoder().decode(Config.self, from: Data(contentsOf: URL(fileURLWithPath: game.config)))
+            let frames = try JSONDecoder().decode([[[Double]]?].self, from: Data(contentsOf: URL(fileURLWithPath: game.candidates)))
+            var rules = MatchRules()
+            rules.format = .singles; rules.system = .rally; rules.rally.pointsPerGame = 6
+            rules.serveAttempts = 4; rules.switchEnds = false
+            rules.serveOrder = game.first == "N" ? [0, 1] : [1, 0]
+            var u = SequenceUmpire(camera: try court(c), match: try MatchEngine(rules: rules, players: Player.defaults(for: .singles), nearTeam: .a))
+            var balls: [(ball: SequenceUmpire.Ball, live: ScoreDecoder.Verdict, at: Double, sure: Double)] = [], t = 0.0
+            func collect(_ x: SequenceUmpire.Update) {
+                for b in x.finished {
+                    balls.append((b, u.decoder.best.steps.last { $0.id == b.serve.id }!.verdict, t, u.decoder.confidence(of: b.serve.id)))
+                }
+            }
+            for (i, row) in frames.enumerated() {
+                t = Double(i) / c.fps
+                guard let row else { continue }
+                collect(u.process(time: t, candidates: row.map { BallCandidate(position: Vec2($0[0], $0[1]), area: Int($0[2]), score: $0[3]) }))
+            }
+            collect(u.finish(time: t))
+            func letter(_ v: ScoreDecoder.Verdict) -> String {
+                switch v {
+                case .replay: return "let"
+                case .notServe: return "略"
+                case .outcome(.fault): return "x"
+                case .outcome(.point(let s)): return s == .near ? "N" : "F"
+                }
+            }
+            var found = 0, live = 0, final = 0, sequence = ""
+            var before = try MatchEngine(rules: rules, players: Player.defaults(for: .singles), nearTeam: .a)
+            for s in u.decoder.best.steps {
+                guard case .outcome(let o) = s.verdict else { continue }
+                let n = before.state.pointsPlayed, team = before.servingTeam
+                switch o {
+                case .fault: before.apply(.fault)
+                case .point(let side): before.apply(.pointWon(side == .near ? .a : .b))
+                }
+                if before.state.pointsPlayed > n { sequence += { if case .point(let side) = o { return side == .near ? "N" : "F" } else { return team == .a ? "F" : "N" } }() }
+            }
+            for (b, l, at, sure) in balls {
+                let truth = game.serves.first { abs($0.t - b.serve.time) < 1.5 }?.o ?? "?"
+                let end = letter(u.decoder.best.steps.last { $0.id == b.serve.id }?.verdict ?? .notServe)
+                if truth != "?" { found += 1; live += letter(l) == truth ? 1 : 0; final += end == truth ? 1 : 0 }
+                if ProcessInfo.processInfo.environment["REAL_VERBOSE"] != nil {
+                    let r = b.reading, p = r.call?.position ?? Vec2(0, 0)
+                    print(String(format: "ROW   %6.1f %@ 真%@ 當下%@ 最後%@ 把握%.2f 判決晚%.1f x%.2f 拍%d 末%@%.1f 網%.2f 內%.2f (%.1f,%.1f) f%.2f N%.2f F%.2f", b.serve.time, b.serve.side == .near ? "N" : "F", truth,
+                                 letter(l), end, sure, at - (r.shots.last!.time), b.serve.x ?? 9, r.shots.count, r.shots.last!.by == .near ? "N" : "F", r.shots.last!.time, r.netProbability, r.call?.probabilityIn ?? -1, p.x, p.y, r.fault, r.nearWins, r.farWins))
+                }
+            }
+            let s = u.decoder.best.match.state
+            print("ROW \(game.name) 比分 N\(s.games[0] > 0 || s.games[1] > 0 ? "\(sequence.filter { $0 == "N" }.count)" : "\(s.points[0])")-F\(sequence.filter { $0 == "F" }.count) 序列 \(sequence) 真 \(game.winners) \(sequence == game.winners ? "✓" : "✗") 發球 \(found)/\(game.serves.count) 多 \(balls.count - found) 當下對 \(live) 最後對 \(final)")
+        }
     }
 
     func court(_ c: Config) throws -> CameraModel {

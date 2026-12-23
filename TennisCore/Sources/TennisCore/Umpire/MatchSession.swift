@@ -6,8 +6,20 @@ public enum SessionEvent: Equatable, Sendable {
     case decision(Decision, milestones: [MatchMilestone])
     case pending(PendingDecision)
     case resumed
-    /// 發球掛網，依規則重發：不計失誤也不計分。
+    /// 發球擦網後落在發球區內，依規則重發：不計失誤也不計分。
     case serveReplayed
+    /// 依後來的發球修正了先前的判決。announcesScore：這次沒有別的判決會報分。
+    case corrected(announcesScore: Bool)
+}
+
+/// 裁判的運作方式。
+public enum UmpireStyle: Sendable {
+    /// 依相機高度選擇。
+    case automatic
+    /// 逐球判定；相機夠高時落點準，壓線時請人確認。
+    case perBall
+    /// 逐分推論；相機低、落點不準時，用發球順序與站位反推比分，永遠不停下來等人。
+    case sequence
 }
 
 /// 供畫面繪製的完整狀態。
@@ -42,11 +54,21 @@ public final class MatchSession {
     private var hitterID: Int?
     private var lastCall: LineCall?
     private var flushed = false
+    /// 逐分推論的裁判；使用逐球判定時為 nil。
+    private var sequence: SequenceUmpire?
+    /// 逐分推論中，各次發球的判讀與逐球紀錄。
+    private var readings: [Int: (reading: RallyReading, record: Int?)] = [:]
+    private var verdicts: [ScoreDecoder.Step] = []
+    /// 推論的起點：開賽時，或最近一次人工修改後。
+    private var origin: MatchEngine
+    private var wonAt: Double?
+    private var ballTrack: Int?
+    private var ballTrail: [BallObservation] = []
     /// 測試與現場調校用：輸出每個飛行事件與裁判反應。
     var debugLog: ((String) -> Void)?
     var debugTracker: BallTracker { tracker }
 
-    public init(camera: CameraModel, match: MatchEngine, config: Referee.Config = .init(), log: RallyLog = .init()) {
+    public init(camera: CameraModel, match: MatchEngine, config: Referee.Config = .init(), log: RallyLog = .init(), style: UmpireStyle = .automatic) {
         self.camera = camera
         self.match = match
         self.log = log
@@ -56,8 +78,18 @@ public final class MatchSession {
         playerTracker = PlayerTracker(format: match.rules.format)
         referee = Referee(format: match.rules.format)
         referee.config = config
+        origin = match
+        if style == .sequence || style == .automatic && camera.position.z < Self.lowCamera {
+            sequence = SequenceUmpire(camera: camera, match: match)
+        }
         prepareServe(delay: 0)
     }
+
+    /// 是否使用逐分推論。
+    public var infersFromSequence: Bool { sequence != nil }
+
+    /// 低於這個高度（公尺）時，遠端的落點看不準，改用逐分推論。
+    static let lowCamera = 2.0
 
     private func side(of team: Team) -> CourtSide { team == match.state.nearTeam ? .near : .far }
     private func team(on side: CourtSide) -> Team { side == .near ? match.state.nearTeam : match.state.nearTeam.other }
@@ -76,6 +108,7 @@ public final class MatchSession {
     public func process(time: Double, candidates: [BallCandidate]) -> [SessionEvent] {
         guard time > now else { return [] }
         now = time
+        if sequence != nil { return processSequence(time, candidates) }
         tracker.process(time: time, candidates: candidates)
         log.observe(tracker.path, now: time)
         guard match.state.winner == nil else { return [] }
@@ -97,6 +130,136 @@ public final class MatchSession {
         out += referee.tick(time: time, ballInFlight: !lost && speed > 0.08)
         return out.flatMap(consume)
     }
+
+    // MARK: 逐分推論
+
+    private func processSequence(_ time: Double, _ candidates: [BallCandidate]) -> [SessionEvent] {
+        // 比賽結束後再觀察一陣子：若其實還沒結束，下一次發球會讓比分修正回來。
+        if let wonAt, time - wonAt > 30 { return [] }
+        let update = sequence!.process(time: time, candidates: candidates)
+        updateTrail(time)
+        if let h = sequence!.hitter { markHitter(side: h, near: nil) }
+        return follow(update)
+    }
+
+    /// 影片播完時，判讀最後一球。
+    public func finish() -> [SessionEvent] {
+        guard sequence != nil, wonAt == nil else { return [] }
+        return follow(sequence!.finish(time: now))
+    }
+
+    private func updateTrail(_ time: Double) {
+        if let t = sequence!.visibleBall(now: time, preferring: ballTrack), let p = t.samples.last, p.time > ballTrail.last?.time ?? -.infinity {
+            if t.id != ballTrack {
+                // 換到另一段軌跡：離得太遠就不要連成一線。
+                if let q = ballTrail.last, (p.position - q.position).length > 0.12 * camera.width { ballTrail = [] }
+                ballTrack = t.id
+            }
+            ballTrail.append(BallObservation(time: p.time, position: p.position))
+        }
+        if let first = ballTrail.first, time - first.time > 3 { ballTrail.removeAll { time - $0.time > 1 } }
+        log.observe(ballTrail, now: time)
+    }
+
+    private func follow(_ u: SequenceUmpire.Update) -> [SessionEvent] {
+        var out: [SessionEvent] = []
+        for b in u.finished { out += conclude(b) }
+        if let s = u.started {
+            log.begin(at: s.time, match: match)
+            out.append(.serveStarted)
+        }
+        return out
+    }
+
+    private func conclude(_ b: SequenceUmpire.Ball) -> [SessionEvent] {
+        let best = sequence!.decoder.best, id = b.serve.id
+        guard let step = best.steps.last(where: { $0.id == id }) else { return [] }
+        if log.openID == nil { log.begin(at: b.serve.time, match: match) }
+        var record = log.openID
+        if step.verdict == .notServe {
+            log.discardOpen()
+            record = nil
+        } else {
+            log.close(marks: marks(b.reading), reason: b.reading.shots.count > 1 ? .noReturn : .serveOut, now: now)
+        }
+        readings[id] = (b.reading, record)
+
+        let revised = best.steps.filter { $0.id != id } != verdicts
+        verdicts = best.steps
+        match = best.match
+        wonAt = match.state.winner == nil ? nil : wonAt ?? now
+        let (decision, milestones) = rewriteLog(best.steps, latest: id)
+        prepareServe(delay: 0)
+        debugLog?("ball \(b.serve.time) → \(step.verdict) revised \(revised)")
+
+        var out: [SessionEvent] = []
+        if let c = b.reading.call, step.verdict != .notServe { lastCall = c; out.append(.lineCall(c)) }
+        var scored = false
+        switch step.verdict {
+        case .notServe: break
+        case .replay: out.append(.serveReplayed)
+        case .outcome:
+            guard let decision else { break }
+            out.append(.decision(decision, milestones: milestones))
+            scored = match.state.faults == 0
+        }
+        if revised { out.insert(.corrected(announcesScore: !scored), at: scored ? 0 : out.count) }
+        return out
+    }
+
+    /// 依目前最可能的推論，從頭改寫每一球的紀錄；回傳最新一球的判決。
+    private func rewriteLog(_ steps: [ScoreDecoder.Step], latest: Int) -> (Decision?, [MatchMilestone]) {
+        var m = origin, result: (Decision?, [MatchMilestone]) = (nil, [])
+        for s in steps {
+            let before = m
+            var milestones: [MatchMilestone] = [], decision: Decision?, winner: Team?
+            let known = s.id.flatMap { readings[$0] }
+            var status = RallyRecord.Status.decided
+            switch s.verdict {
+            case .outcome(let o):
+                if let i = s.eventIndex { milestones = m.apply(match.events[i]) }
+                decision = known?.reading.decision(o, confidence: sequence!.decoder.confidence(of: s.id!))
+                if m.state.pointsPlayed > before.state.pointsPlayed {
+                    switch o {
+                    case .fault: winner = before.servingTeam.other
+                    case .point(let side): winner = side == .near ? before.state.nearTeam : before.state.nearTeam.other
+                    }
+                }
+            case .replay:
+                status = .replayed
+                decision = Decision(outcome: .fault, reason: .netCord, call: nil)
+            case .notServe: status = .revoked
+            }
+            if let r = known?.record {
+                log.revise(r, status: status, decision: decision, winner: winner, eventIndex: s.eventIndex, before: before)
+            }
+            if s.id == latest { result = (decision, milestones) }
+        }
+        return result
+    }
+
+    private func marks(_ r: RallyReading) -> [RallyMark] {
+        var out: [RallyMark] = []
+        for (i, s) in r.shots.enumerated() where !s.isHidden {
+            out.append(RallyMark(time: s.time, kind: .hit(team(on: s.by), isServe: i == 0), imagePosition: s.arcs.first?.samples.first?.position))
+        }
+        if let c = r.call, c.time > r.shots.last!.time {
+            out.append(RallyMark(time: c.time, kind: .bounce(r.netProbability > 0.5 ? nil : c), imagePosition: camera.project(Vec3(c.position.x, c.position.y, 0))))
+        }
+        return out
+    }
+
+    /// 人工修改比分後，以新的比分為準重新開始推論。
+    private func restartSequence() {
+        guard sequence != nil else { return }
+        sequence!.reset(match: match, ignoringBefore: now)
+        origin = match
+        readings = [:]
+        verdicts = []
+        wonAt = match.state.winner == nil ? nil : now
+    }
+
+    // MARK: 逐球判定
 
     private func handle(_ e: FlightEvent) -> [RefereeOutput] {
         switch e {
@@ -183,11 +346,6 @@ public final class MatchSession {
             log.markPending(p, now: now)
             return [.pending(p)]
         case .decision(let d):
-            if d.reason == .serveNet, d.outcome == .fault, match.rules.netServeReplays == true {
-                log.markReplayed(d, now: now)
-                prepareServe(delay: 1.5)
-                return [.serveReplayed]
-            }
             return [settle(d)]
         }
     }
@@ -213,6 +371,7 @@ public final class MatchSession {
         } else {
             log.settle(d, winner: winner, eventIndex: index, before: before, now: now)
         }
+        restartSequence()
         prepareServe(delay: 1.5)
         return .decision(d, milestones: milestones)
     }
@@ -228,6 +387,7 @@ public final class MatchSession {
     /// 重打：不計分，回到等待發球（失誤次數保留）。
     public func replay() {
         log.markReplayed(now: now)
+        restartSequence()
         prepareServe(delay: 1.0)
     }
 
@@ -241,6 +401,7 @@ public final class MatchSession {
 
     public func undo() {
         if match.undo() != nil { log.undo(eventIndex: match.events.count) } else { log.discardOpen() }
+        restartSequence()
         prepareServe(delay: 1.0)
     }
 
@@ -263,6 +424,7 @@ public final class MatchSession {
     public func adjust(_ event: MatchEvent) {
         match.apply(event)
         log.discardOpen()
+        restartSequence()
         prepareServe(delay: 1.0)
     }
 
@@ -271,7 +433,12 @@ public final class MatchSession {
     public var snapshot: SessionSnapshot {
         var s = SessionSnapshot(match: match, serverSide: side(of: match.servingTeam), serviceBox: referee.serviceBox)
         s.time = now
-        if let b = tracker.current, now - b.time < 0.12 {
+        if sequence != nil {
+            if let b = ballTrail.last, now - b.time < 0.12 {
+                s.ball = b
+                s.trail = ballTrail.filter { now - $0.time < 0.6 }
+            }
+        } else if let b = tracker.current, now - b.time < 0.12 {
             s.ball = b
             s.trail = tracker.path.filter { now - $0.time < 0.6 }
         }
@@ -283,7 +450,7 @@ public final class MatchSession {
         if case .pending(let p) = referee.phase { s.pending = p }
         switch referee.phase {
         case .rally, .serveInFlight: s.isRallyActive = true
-        default: break
+        default: s.isRallyActive = sequence?.isRallyActive ?? false
         }
         return s
     }

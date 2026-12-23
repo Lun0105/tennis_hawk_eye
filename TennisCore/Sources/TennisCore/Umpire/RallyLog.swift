@@ -214,6 +214,33 @@ public struct RallyLog: Sendable {
         publish(r)
     }
 
+    /// 目前進行中的紀錄編號。
+    var openID: Int? { open?.id }
+
+    /// 一球判讀完畢，補上逐拍的時間點並公開；結果由 revise 填入。
+    mutating func close(marks: [RallyMark], reason: DecisionReason, now: Double) {
+        guard var r = open else { return }
+        open = nil
+        r.marks = marks.sorted { $0.time < $1.time }
+        if let first = r.marks.first { r.start = first.time - Self.lead }
+        r.end = max(endTime(r, reason, now), r.start + Self.lead + 1)
+        publish(r)
+    }
+
+    /// 依最新的推論改寫一筆紀錄；before 為這一球開始前的比賽狀態。
+    mutating func revise(_ id: Int, status: RallyRecord.Status, decision: Decision?, winner: Team?, eventIndex: Int?, before m: MatchEngine) {
+        guard let i = index(id) else { return }
+        for (k, v) in owners where v == id { owners[k] = nil }
+        if let eventIndex { owners[eventIndex] = id }
+        var r = records[i]
+        r.status = status; r.decision = decision; r.winner = winner
+        r.point = m.state.pointsPlayed + 1; r.attempt = m.state.faults + 1; r.serverID = m.state.serverID
+        r.points = [Team.a, .b].map(m.pointText); r.games = m.state.games
+        guard r != records[i] else { return }
+        records[i] = r
+        revision += 1
+    }
+
     /// 改判：沿用原本的紀錄，只換結果。
     mutating func overturn(_ d: Decision, winner: Team?, eventIndex: Int) {
         open = nil

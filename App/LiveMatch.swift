@@ -77,7 +77,7 @@ final class LiveMatch {
         announcer.isEnabled = setup.speaks
         let p = self.pipeline
         source.onFrame = { p.consume($0) }
-        source.onFinish = { [weak self] in Task { @MainActor in self?.videoEnded = true } }
+        source.onFinish = { [weak self] in Task { @MainActor in self?.videoEnded = true; p.finish() } }
         // 用主佇列而非 Task，確保事件依發生順序送達。
         p.onSnapshot = { [weak self] s, events in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.receive(s, events) } }
@@ -160,7 +160,9 @@ final class LiveMatch {
             case .decision(let d, _):
                 show(Phrases.banner(d, near: nearTeamBefore(d, s), match: s.match))
             case .serveReplayed:
-                show(Phrases.netServeReplay)
+                show(Phrases.letReplay)
+            case .corrected(let score):
+                if score { show("更正比分 · \(s.match.spokenScore)") }
             case .pending, .resumed:
                 break
             }

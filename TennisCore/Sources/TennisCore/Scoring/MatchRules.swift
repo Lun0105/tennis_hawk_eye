@@ -70,8 +70,9 @@ public struct MatchRules: Codable, Equatable, Sendable {
     public var rally = RallyRules()
     /// 每一分有幾次發球機會，標準為 2。
     public var serveAttempts = 2
-    /// 發球掛網是否重發、不扣機會；nil 視為否（optional 是為了讀得出舊的存檔）。
-    public var netServeReplays: Bool?
+    /// 發球擦網後仍落在發球區內時重發、不扣機會。以 optional 存檔，讀取舊設定時才不會失敗。
+    public var replaysLets: Bool { get { lets ?? true } set { lets = newValue ? nil : false } }
+    private var lets: Bool?
     /// 球員 id 的發球順序；雙打必須兩隊交錯。
     public var serveOrder: [Int] = [0, 1]
     /// 是否依規則換邊；業餘練習常不換。

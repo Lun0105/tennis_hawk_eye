@@ -7,19 +7,21 @@ public enum RallyOutcome: Equatable, Hashable, Sendable {
 }
 
 public enum DecisionReason: String, Sendable {
-    case serveOut, serveNet, out, net, doubleBounce, noReturn, lineClose, lostBall, serveUnclear, manual
+    case serveOut, serveNet, netCord, out, net, doubleBounce, noReturn, lineClose, lostBall, serveUnclear, manual
 }
 
 public struct Decision: Equatable, Sendable {
     public var outcome: RallyOutcome
     public var reason: DecisionReason
     public var call: LineCall?
+    /// 沒有十足把握，之後可能依下一次發球自動修正。
+    public var isGuess = false
 }
 
 /// 系統沒有把握、等待人確認的判決。
 public struct PendingDecision: Equatable, Sendable {
     public var reason: DecisionReason
-    /// 最佳猜測；完全無法判斷時為 nil。
+    /// 最佳猜測。
     public var suggested: RallyOutcome?
     public var options: [RallyOutcome]
     public var call: LineCall?
@@ -69,6 +71,8 @@ public struct Referee: Sendable {
     /// 還沒定案的壓線球，以及當時是誰打的、是不是發球。
     private var closeCall: (call: LineCall, hitter: CourtSide, isServe: Bool)?
     private var isServe = false
+    /// 沒看到發球動作、第一個落點又在發球區外：可能是失誤，也可能是漏看發球後的來回球。
+    private var doubtfulServe = false
     /// 等待發球時卻看到對手把球打過來的時間：表示發球已漏看。
     private var returnSeen = -Double.infinity
 
@@ -83,6 +87,7 @@ public struct Referee: Sendable {
         bounced = false
         closeCall = nil
         isServe = false
+        doubtfulServe = false
         returnSeen = -.infinity
     }
 
@@ -144,8 +149,16 @@ public struct Referee: Sendable {
             guard b.time > notBefore, hitter == server, side != server, looksLikeServe(b) else { return [] }
             let call = judge.judge(b.position, sigma: b.sigma, time: b.time, region: serviceBox)
             if call.verdict == .out, !fromOverhead || b.time - returnSeen < 3 {
-                // 沒看到發球動作又落在發球區外：可能是漏看發球後的來回球，不能逕判失誤。
-                return [.serveStarted] + ask(.serveUnclear, nil, [.fault, .point(server), .point(server.other)], nil, b.time)
+                // 先當作比賽仍在進行，之後沒有人回擊才當成失誤；不要在來回中途打斷。
+                phase = .rally
+                lastHitter = server
+                isServe = true
+                doubtfulServe = true
+                bounced = true
+                lastBounce = b.time
+                lastActivity = b.time
+                closeCall = nil
+                return [.serveStarted, .call(call)]
             }
             return [.serveStarted] + judgeServe(b)
         case .serveInFlight:
@@ -181,19 +194,21 @@ public struct Referee: Sendable {
             return []
         case .serveInFlight(let since):
             guard time - since > 3 else { return [] }
-            return ask(.serveUnclear, nil, [.fault, .point(server), .point(server.other)], nil, time)
+            return askServe(time)
         case .rally:
             // 高吊球可能超過 2.5 秒才落地；只要還看得到就等，但最多 5 秒。
             let idle = time - lastActivity
             guard idle > config.noReturnDelay, !ballInFlight || idle > 5 else { return [] }
             if let c = closeCall { return askLine(c, time) }
+            if doubtfulServe, isServe { return askServe(time) }
             if bounced {
                 return ask(.noReturn, .point(lastHitter), [.point(lastHitter), .point(lastHitter.other)], nil, time)
             }
-            return ask(.lostBall, nil, [.point(lastHitter), .point(lastHitter.other)], nil, time)
+            // 最後一拍沒看到落地：多半是掛網或飛出畫面。
+            return ask(.lostBall, .point(lastHitter.other), [.point(lastHitter), .point(lastHitter.other)], nil, time)
         case .pending(let p):
             guard let deadline = p.deadline, time >= deadline, let s = p.suggested else { return [] }
-            return finish(s, p.reason, p.call)
+            return finish(s, p.reason, p.call, isGuess: p.reason != .noReturn)
         }
     }
 
@@ -246,6 +261,7 @@ public struct Referee: Sendable {
         if bounced {
             // 第二次落地。落在擊球方半場表示接球方回球未過網以外的情況，仍由擊球方得分。
             if let c = closeCall { return askLine(c, b.time) }
+            if doubtfulServe, isServe { return askServe(b.time) }
             return finish(.point(lastHitter), .doubleBounce, nil)
         }
         if side == lastHitter { return finish(.point(lastHitter.other), .net, nil) }
@@ -254,6 +270,10 @@ public struct Referee: Sendable {
         if call.verdict == .out { return [.call(call)] + finish(.point(lastHitter.other), .out, call) }
         startBounce(call)
         return [.call(call)]
+    }
+
+    private mutating func askServe(_ time: Double) -> [RefereeOutput] {
+        ask(.serveUnclear, .fault, [.fault, .point(server), .point(server.other)], nil, time)
     }
 
     private mutating func askLine(_ c: (call: LineCall, hitter: CourtSide, isServe: Bool), _ time: Double) -> [RefereeOutput] {
@@ -279,9 +299,9 @@ public struct Referee: Sendable {
         return [.pending(p)]
     }
 
-    private mutating func finish(_ outcome: RallyOutcome, _ reason: DecisionReason, _ call: LineCall?) -> [RefereeOutput] {
+    private mutating func finish(_ outcome: RallyOutcome, _ reason: DecisionReason, _ call: LineCall?, isGuess: Bool = false) -> [RefereeOutput] {
         phase = .awaitingServe
         notBefore = .infinity // 直到 prepareServe 才接受下一次發球
-        return [.decision(Decision(outcome: outcome, reason: reason, call: call))]
+        return [.decision(Decision(outcome: outcome, reason: reason, call: call, isGuess: isGuess))]
     }
 }

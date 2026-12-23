@@ -57,6 +57,7 @@ final class CameraSource: NSObject, FrameSource, AVCaptureVideoDataOutputSampleB
     private let frameQueue = DispatchQueue(label: "camera.frames", qos: .userInteractive)
     private var device: AVCaptureDevice?
     private var fallbackFocal: Double?
+    private var usesFrameFocal = true
     private let resolution: MatchSetup.Resolution
     private let lens: MatchSetup.Lens
 
@@ -75,7 +76,7 @@ final class CameraSource: NSObject, FrameSource, AVCaptureVideoDataOutputSampleB
     }
 
     private func configure() throws -> SourceInfo {
-        let preferred: AVCaptureDevice.DeviceType = lens == .ultraWide ? .builtInUltraWideCamera : .builtInWideAngleCamera
+        let preferred: AVCaptureDevice.DeviceType = lens != .wide ? .builtInUltraWideCamera : .builtInWideAngleCamera
         guard let device = AVCaptureDevice.default(preferred, for: .video, position: .back)
                 ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
               let choice = Self.bestFormat(device, height: resolution == .uhd ? 2160 : 1080)
@@ -116,10 +117,28 @@ final class CameraSource: NSObject, FrameSource, AVCaptureVideoDataOutputSampleB
         self.device = device
 
         let size = CMVideoFormatDescriptionGetDimensions(choice.format.formatDescription)
-        let fov = Double(choice.format.videoFieldOfView)
-        if fov > 1 { fallbackFocal = Double(size.width) / 2 / tan(fov / 2 * .pi / 180) }
+        // 超廣角預設會校正變形，視角也跟著改變。
+        let fov = Double(device.isGeometricDistortionCorrectionEnabled ? choice.format.geometricDistortionCorrectedVideoFieldOfView
+                                                                       : choice.format.videoFieldOfView)
+        if fov > 1 {
+            var focal = Double(size.width) / 2 / tan(fov / 2 * .pi / 180)
+            if let target = lens.fieldOfView, device.deviceType == .builtInUltraWideCamera {
+                focal *= try zoom(device, from: focal, to: Double(size.width) / 2 / tan(target / 2 * .pi / 180))
+            }
+            fallbackFocal = focal
+        }
         session.startRunning()
         return SourceInfo(width: Int(size.width), height: Int(size.height), fps: choice.fps)
+    }
+
+    /// 放大到指定焦距，回傳實際倍率。放大後改用推算的焦距，不採用影格附帶的數值。
+    private func zoom(_ device: AVCaptureDevice, from focal: Double, to target: Double) throws -> Double {
+        let factor = min(max(target / focal, 1), Double(device.activeFormat.videoMaxZoomFactor))
+        try device.lockForConfiguration()
+        device.videoZoomFactor = CGFloat(factor)
+        device.unlockForConfiguration()
+        usesFrameFocal = false
+        return factor
     }
 
     /// 優先 60fps；同幀率下選不超過目標解析度的最大尺寸。
@@ -157,7 +176,7 @@ final class CameraSource: NSObject, FrameSource, AVCaptureVideoDataOutputSampleB
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         var focal = fallbackFocal
-        if let data = CMGetAttachment(sampleBuffer, key: kCMSampleBufferAttachmentKey_CameraIntrinsicMatrix,
+        if usesFrameFocal, let data = CMGetAttachment(sampleBuffer, key: kCMSampleBufferAttachmentKey_CameraIntrinsicMatrix,
                                       attachmentModeOut: nil) as? Data,
            data.count >= MemoryLayout<Float>.size {
             // 3×3 內部參數矩陣（matrix_float3x3）的第一個元素就是 fx。

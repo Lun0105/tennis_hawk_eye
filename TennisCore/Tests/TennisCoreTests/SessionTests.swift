@@ -44,7 +44,7 @@ final class SessionTests: XCTestCase {
         let sim = SimCamera(height: height, behind: 6.4, x: .random(in: -1.5...1.5, using: &rng), width: width)
         let cam = try sim.calibrated(clickError: 0.4, rng: &rng)
         let match = try MatchEngine(rules: MatchRules(), players: Player.defaults(for: .singles), nearTeam: s.server == .near ? .a : .b)
-        let session = MatchSession(camera: cam, match: match)
+        let session = MatchSession(camera: cam, match: match, style: ProcessInfo.processInfo.environment["SEQUENCE"] == nil ? .automatic : .sequence)
         var log: [String] = []
         let verbose = ProcessInfo.processInfo.environment["VERBOSE"] != nil
         if verbose { session.debugLog = { log.append($0) } }
@@ -184,14 +184,24 @@ final class SessionTests: XCTestCase {
     }
 
     /// 漏看發球、只看到之後的來回球時，落在發球區外不能逕判發球失誤。
-    func testUnseenServeOutsideBoxAsksInsteadOfFault() {
-        var r = Referee(format: .doubles)
-        r.prepareServe(server: .near, court: .deuce, notBefore: 0)
-        let o = r.bounce(bounce(1, -2, 9.8, vy: 18, height: 2.5))
-        XCTAssertNil(outcome(o))
-        guard case .pending(let p) = r.phase else { return XCTFail() }
-        XCTAssertNil(p.suggested)
-        XCTAssertEqual(p.options.count, 3)
+    /// 沒看到發球、第一個落點在發球區外：可能只是漏看了發球。來回還在打時不打斷，沒人回擊才推測為失誤。
+    func testUnseenServeOutsideBoxDoesNotInterruptPlay() {
+        func start() -> Referee {
+            var r = Referee(format: .doubles)
+            r.prepareServe(server: .near, court: .deuce, notBefore: 0)
+            XCTAssertNil(outcome(r.bounce(bounce(1, -2, 9.8, vy: 18, height: 2.5))))
+            XCTAssertEqual(r.phase, .rally)
+            return r
+        }
+        var r = start()
+        XCTAssertNil(outcome(r.bounce(bounce(2.6, 1, -9, vy: -18))))
+        XCTAssertEqual(r.phase, .rally); XCTAssertEqual(r.lastHitter, .far)
+
+        r = start()
+        guard case .pending(let p)? = r.tick(time: 4, ballInFlight: false).first else { return XCTFail() }
+        XCTAssertEqual(p.suggested, .fault); XCTAssertEqual(p.options.count, 3)
+        let d = outcome(r.tick(time: 14.1, ballInFlight: false))
+        XCTAssertEqual(d?.outcome, .fault); XCTAssertEqual(d?.isGuess, true)
     }
 
     func testIgnoresBallsThatAreNotServes() {

@@ -6,7 +6,8 @@ public struct RuleSet: Codable, Equatable, Sendable {
     public var traditional = TraditionalRules()
     public var rally = RallyRules()
     public var serveAttempts = 2
-    public var netServeReplays: Bool?
+    public var replaysLets: Bool { get { lets ?? true } set { lets = newValue ? nil : false } }
+    private var lets: Bool?
     public var switchEnds = true
     public var pointsPerEndSwitch = 6
     public init() {}
@@ -14,7 +15,7 @@ public struct RuleSet: Codable, Equatable, Sendable {
     /// 打起來是否相同；沒有用到的那種計分方式不比較。
     public func playsLike(_ o: RuleSet) -> Bool {
         system == o.system && (system == .traditional ? traditional == o.traditional : rally == o.rally)
-            && serveAttempts == o.serveAttempts && (netServeReplays ?? false) == (o.netServeReplays ?? false)
+            && serveAttempts == o.serveAttempts && replaysLets == o.replaysLets
             && switchEnds == o.switchEnds
             && (!switchEnds || pointsPerEndSwitch == o.pointsPerEndSwitch)
     }
@@ -67,12 +68,12 @@ extension MatchSetup {
         get {
             var r = RuleSet()
             r.system = system; r.traditional = traditional; r.rally = rally
-            r.serveAttempts = serveAttempts; r.netServeReplays = netServeReplays ? true : nil; r.switchEnds = switchEnds; r.pointsPerEndSwitch = pointsPerEndSwitch
+            r.serveAttempts = serveAttempts; r.replaysLets = replaysLets; r.switchEnds = switchEnds; r.pointsPerEndSwitch = pointsPerEndSwitch
             return r
         }
         set {
             system = newValue.system; traditional = newValue.traditional; rally = newValue.rally
-            serveAttempts = newValue.serveAttempts; netServeReplays = newValue.netServeReplays ?? false; switchEnds = newValue.switchEnds
+            serveAttempts = newValue.serveAttempts; replaysLets = newValue.replaysLets; switchEnds = newValue.switchEnds
             pointsPerEndSwitch = newValue.pointsPerEndSwitch
         }
     }

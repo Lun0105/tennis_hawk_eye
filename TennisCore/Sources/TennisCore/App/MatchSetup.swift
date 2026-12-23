@@ -3,14 +3,19 @@ import Foundation
 /// 使用者在設定頁決定的一切；整包存檔，下次開啟時沿用。
 public struct MatchSetup: Codable, Equatable, Sendable {
     public enum Resolution: String, Codable, CaseIterable, Sendable { case hd, uhd }
-    public enum Lens: String, Codable, CaseIterable, Sendable { case wide, ultraWide }
+    /// medium 為 0.8x：拋球能完整入鏡，遠端的球又不會太小。
+    public enum Lens: String, Codable, CaseIterable, Sendable {
+        case medium, wide, ultraWide
+        /// 水平視角的目標（度）；nil 表示用鏡頭原本的視角。
+        public var fieldOfView: Double? { self == .medium ? 69 : nil }
+    }
 
     public private(set) var rules = MatchRules()
     public var players = Player.defaults(for: .singles)
     /// 開賽時站在靠近手機這一側的隊伍。
     public var nearTeam: Team = .a
     public var resolution: Resolution = .uhd
-    public var lens: Lens = .wide
+    public var lens: Lens = .medium
     public var speaks = true
     /// 錄下每一球供回放。以 optional 存檔，讀取舊設定時才不會失敗。
     public var recordsReplay: Bool { get { replay ?? true } set { replay = newValue } }
@@ -47,7 +52,7 @@ public struct MatchSetup: Codable, Equatable, Sendable {
         }
     }
     public var serveAttempts: Int { get { rules.serveAttempts } set { rules.serveAttempts = newValue } }
-    public var netServeReplays: Bool { get { rules.netServeReplays ?? false } set { rules.netServeReplays = newValue ? true : nil } }
+    public var replaysLets: Bool { get { rules.replaysLets } set { rules.replaysLets = newValue } }
     public var switchEnds: Bool { get { rules.switchEnds } set { rules.switchEnds = newValue } }
     public var pointsPerEndSwitch: Int { get { rules.pointsPerEndSwitch } set { rules.pointsPerEndSwitch = newValue } }
 
