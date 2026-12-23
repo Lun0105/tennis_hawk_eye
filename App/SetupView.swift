@@ -44,7 +44,7 @@ struct SetupView: View {
                 } header: {
                     Text("判定與相機")
                 } footer: {
-                    Text("手機橫放、離地 2.5 公尺以上。1x 鏡頭要在底線後方約 8 公尺（雙打約 10 公尺），0.5x 約 5 公尺（雙打約 6 公尺），畫面需包含整座球場。")
+                    Text("手機橫放、離地 2.5 公尺以上。0.8x 鏡頭要在底線後方約 6～7 公尺（雙打約 8 公尺），1x 約 8 公尺（雙打約 10 公尺），畫面需包含整座球場。")
                 }
             }
             .scrollDismissesKeyboard(.interactively)

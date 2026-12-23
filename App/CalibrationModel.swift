@@ -90,7 +90,7 @@ final class CalibrationModel {
         var w: [String] = []
         if !camera.seesOutZone(.near, format) { w.append("近端底線附近不在畫面內，近端出界可能判不到。請後退、架高或改用 0.5x。") }
         if !camera.seesOutZone(.far, format) { w.append("遠端底線附近不在畫面內。") }
-        if camera.position.z < 1.8 { w.append(String(format: "鏡頭高度約 %.1f 公尺，建議架到 2.5 公尺以上，遠端判定才準。", camera.position.z)) }
+        if camera.position.z < 1.8 { w.append(String(format: "鏡頭高度約 %.1f 公尺，遠端壓線球只能推測；架到 2.5 公尺以上才準。", camera.position.z)) }
         return w
     }
 }
