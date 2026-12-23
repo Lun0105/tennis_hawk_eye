@@ -131,6 +131,59 @@ final class RealFootage: XCTestCase {
         }
     }
 
+    /// 長片分兩步：先偵測候選點並存檔，再單獨反覆執行追蹤與裁判。REAL_NV12 可以是管線。
+    func testDetect() throws {
+        let e = ProcessInfo.processInfo.environment
+        guard let v = e["REAL_NV12"], let k = e["REAL_CONFIG"], let o = e["REAL_OUT"] else { throw XCTSkip("未提供影片") }
+        let c = try JSONDecoder().decode(Config.self, from: Data(contentsOf: URL(fileURLWithPath: k)))
+        let detector = MotionBallDetector(width: c.width, height: c.height)
+        detector.configure(camera: try court(c))
+        guard let file = fopen(v, "rb") else { return XCTFail("讀不到 \(v)") }
+        defer { fclose(file) }
+        var buffer = [UInt8](repeating: 0, count: c.width * c.height * 3 / 2), n = 0, text = "["
+        while fread(&buffer, 1, buffer.count, file) == buffer.count {
+            let cs = buffer.withUnsafeBufferPointer {
+                detector.process(luma: $0.baseAddress!, lumaStride: c.width, chroma: $0.baseAddress! + c.width * c.height, chromaStride: c.width)
+            }
+            func f(_ x: Double) -> String { "\((x * 1000).rounded() / 1000)" }
+            text += (n > 0 ? ",\n" : "") + (cs.map { "[" + $0.map { "[\(f($0.position.x)),\(f($0.position.y)),\($0.area),\(f($0.score)),\(f($0.streak?.x ?? 0)),\(f($0.streak?.y ?? 0))]" }.joined(separator: ",") + "]" } ?? "null")
+            n += 1
+        }
+        try (text + "]").write(toFile: o, atomically: true, encoding: .utf8)
+        print("ROW 偵測 \(n) 格")
+    }
+
+    /// REAL_CAND：testDetect 的輸出。REAL_OUT：結果檔。
+    func testSession() throws {
+        let e = ProcessInfo.processInfo.environment
+        guard let v = e["REAL_CAND"], let k = e["REAL_CONFIG"], let o = e["REAL_OUT"] else { throw XCTSkip("未提供影片") }
+        let c = try JSONDecoder().decode(Config.self, from: Data(contentsOf: URL(fileURLWithPath: k)))
+        let frames = try JSONDecoder().decode([[[Double]]?].self, from: Data(contentsOf: URL(fileURLWithPath: v)))
+        var rules = MatchRules()
+        rules.format = .singles; rules.system = .rally; rules.rally.pointsPerGame = 6
+        rules.serveAttempts = 4; rules.netServeReplays = true; rules.switchEnds = false
+        rules.serveOrder = c.clips[0].nearServes == false ? [1, 0] : [0, 1]
+        let session = MatchSession(camera: try court(c), match: try MatchEngine(rules: rules, players: Player.defaults(for: .singles), nearTeam: .a))
+        var events: [[String: Any]] = [], ball: [String: [Double]] = [:], f = 0
+        session.debugLog = { events.append(["f": f, "e": $0]) }
+        for row in frames {
+            let t = Double(f + 1) / c.fps
+            if let b = c.people["\(f)"] {
+                session.updatePlayers(time: t, boxes: b.map { ImageRect(minX: $0[0], minY: $0[1], maxX: $0[2], maxY: $0[3]) })
+            }
+            if let row {
+                let cs = row.map { BallCandidate(position: Vec2($0[0], $0[1]), area: Int($0[2]), score: $0[3], streak: $0[4] == 0 && $0[5] == 0 ? nil : Vec2($0[4], $0[5])) }
+                let out = session.process(time: t, candidates: cs)
+                if !out.isEmpty { events.append(["f": f, "s": "\(out)"]) }
+                let s = session.snapshot
+                if let b = s.ball, t - b.time < 0.001 { ball["\(f)"] = [b.position.x, b.position.y] }
+            }
+            f += 1
+        }
+        try JSONSerialization.data(withJSONObject: ["events": events, "ball": ball]).write(to: URL(fileURLWithPath: o))
+        print("ROW \(f) 格，有球 \(ball.count)，比數 \(session.match.state)")
+    }
+
     func court(_ c: Config) throws -> CameraModel {
         let pts = c.landmarks.map { CameraModel.Correspondence(world: CourtLandmark(rawValue: $0)!.position, image: Vec2($1[0], $1[1])) }
         return try CameraModel(points: pts, width: Double(c.width), height: Double(c.height), pointSigma: 0.3)
