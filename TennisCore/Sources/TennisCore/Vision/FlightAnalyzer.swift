@@ -14,7 +14,9 @@ public struct BounceEvent: Equatable, Sendable {
 
     /// 由飛行方向推得的擊球方；方向不夠明確時為 nil。
     public var hitter: CourtSide? {
-        guard abs(incoming.y) > max(1.5, 2.5 * incomingSigmaY) else { return nil }
+        // 落點很深又朝外飛，只可能來自對面；擦網或掛網的球會落在網前。
+        let deep = abs(position.y) > 6 && incoming.y * position.y > 0 && abs(incoming.y) > 4
+        guard deep || abs(incoming.y) > max(1.5, 2.5 * incomingSigmaY) else { return nil }
         return incoming.y > 0 ? .near : .far
     }
 
@@ -67,7 +69,8 @@ public struct FlightAnalyzer: Sendable {
 
     /// 每加入新的觀測後呼叫；flush 為 true 時（球已跟丟）不再等待更多觀測。
     public mutating func analyze(path: [BallObservation], pathID: Int, flush: Bool = false) -> FlightEvent? {
-        if pathID != self.pathID { self.pathID = pathID; lastEvent = -.infinity; lastBounce = -.infinity; lastChecked = -.infinity }
+        // 換了軌跡後，新路徑會回頭補上先前的觀測；lastBounce 保留，同一次落地才不會回報兩次。
+        if pathID != self.pathID { self.pathID = pathID; lastEvent = -.infinity; lastChecked = -.infinity }
         guard let end = path.last?.time else { return nil }
         let minPost = flush ? 3 : 4
         guard let newest = path.indices.last(where: { i in
@@ -98,10 +101,11 @@ public struct FlightAnalyzer: Sendable {
         let options = (max(s - 3, 1)..<path.count).filter(isCandidate)
         let fits = options.compactMap { i in fitBounce(path, i).map { (i, $0) } }
         if let (i, f) = fits.min(by: { $0.1.rms < $1.1.rms }),
-           f.rms < min(max(2 * noise, 0.12 * smooth), 0.6 * smooth), isPhysical(f),
+           f.rms < min(max(2 * noise, 0.12 * smooth), 0.6 * smooth), isPhysical(f), clearsNet(f),
            f.time > lastBounce + 0.2 { // 球彈起後不可能立刻再落地
             guard flush || i <= s else { return nil }
-            guard let sigma = covariance(f) else { return nil }
+            // 前後誤差達數公尺的解沒有參考價值，多半不是球。
+            guard let sigma = covariance(f), sigma.position.y < 2 else { return nil }
             lastEvent = f.time
             lastBounce = f.time
             return .bounce(event(from: f, sigma: sigma))
@@ -358,9 +362,10 @@ public struct FlightAnalyzer: Sendable {
         let hb = f.before.horizontal, ha = f.after.horizontal
         let ratio = ha.length / max(hb.length, 0.1)
         let sameWay = hb.length < 1.5 || (hb.dot(ha) > 0.5 * hb.length * ha.length && ratio > 0.25 && ratio < 1.35)
-        return f.before.z < -1.2 && f.before.z > -30 && f.after.z > max(0.3, -0.35 * f.before.z)
+        // 從 30 公分落下就有 2.4 m/s；更慢的多半是走動的人或滾動的球。
+        return f.before.z < -2.4 && f.before.z > -30 && f.after.z > max(0.3, -0.35 * f.before.z)
             && f.after.z < -1.15 * f.before.z + 0.5
-            && sameWay && hb.length < 70
+            && sameWay && hb.length < 55
             && abs(f.position.x) < Court.doublesHalfWidth + 5 && abs(f.position.y) < Court.halfLength + 8
     }
 
@@ -371,10 +376,19 @@ public struct FlightAnalyzer: Sendable {
                     imagePosition: camera.project(Vec3(f.position.x, f.position.y, 0)) ?? Vec2(0, 0))
     }
 
+    /// 往底線方向飛的球必定越過網子；往回推會穿過網子的「軌跡」是人或雜訊。
+    private func clearsNet(_ f: BounceFit) -> Bool {
+        guard f.position.y * f.before.y > 0, abs(f.position.y) > 3, let z = height(of: f, atY: 0) else { return true }
+        return z > 0.5
+    }
+
     /// 由落點與落地前速度往回積分（含阻力），求經過擊球方底線時的高度。
     private func heightAtBaseline(_ f: BounceFit) -> Double? {
+        height(of: f, atY: f.before.y > 0 ? -Court.halfLength : Court.halfLength)
+    }
+
+    private func height(of f: BounceFit, atY target: Double) -> Double? {
         guard abs(f.before.y) > 4 else { return nil }
-        let target = f.before.y > 0 ? -Court.halfLength : Court.halfLength
         var p = Vec3(f.position.x, f.position.y, Court.ballRadius), v = f.before
         guard (p.y - target) * v.y > 0 else { return nil }
         let h = 0.005

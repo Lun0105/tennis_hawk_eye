@@ -69,6 +69,8 @@ public struct Referee: Sendable {
     /// 還沒定案的壓線球，以及當時是誰打的、是不是發球。
     private var closeCall: (call: LineCall, hitter: CourtSide, isServe: Bool)?
     private var isServe = false
+    /// 等待發球時卻看到對手把球打過來的時間：表示發球已漏看。
+    private var returnSeen = -Double.infinity
 
     public init(format: MatchFormat) { self.format = format }
 
@@ -81,6 +83,7 @@ public struct Referee: Sendable {
         bounced = false
         closeCall = nil
         isServe = false
+        returnSeen = -.infinity
     }
 
     public var serviceBox: CourtRegion { .serviceBox(server: server, court: court) }
@@ -137,11 +140,25 @@ public struct Referee: Sendable {
             if b.time > notBefore, side == server, fromOverhead, abs(b.position.y) < 4 {
                 return [.serveStarted] + finish(.fault, .serveNet, nil)
             }
+            if b.time > notBefore, hitter == server.other, side == server, b.incoming.length > 8 { returnSeen = b.time }
             guard b.time > notBefore, hitter == server, side != server, looksLikeServe(b) else { return [] }
+            let call = judge.judge(b.position, sigma: b.sigma, time: b.time, region: serviceBox)
+            if call.verdict == .out, !fromOverhead || b.time - returnSeen < 3 {
+                // 沒看到發球動作又落在發球區外：可能是漏看發球後的來回球，不能逕判失誤。
+                return [.serveStarted] + ask(.serveUnclear, nil, [.fault, .point(server), .point(server.other)], nil, b.time)
+            }
             return [.serveStarted] + judgeServe(b)
         case .serveInFlight:
             lastActivity = b.time
-            if side == server { return finish(.fault, .serveNet, nil) }
+            if side == server {
+                // 對手打過來的快球：發球落點漏看了，但比賽已在進行。碰網彈回的球慢得多。
+                if hitter == server.other, b.incoming.length > 8 {
+                    phase = .rally
+                    lastHitter = server
+                    return rallyBounce(b, hitter, side)
+                }
+                return finish(.fault, .serveNet, nil)
+            }
             return judgeServe(b)
         case .pending(let p):
             // 還在等確認時球仍被打回來：代表比賽繼續，先前的球視為好球。

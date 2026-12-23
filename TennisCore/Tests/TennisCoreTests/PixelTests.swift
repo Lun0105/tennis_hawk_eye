@@ -151,7 +151,7 @@ final class PixelTests: XCTestCase {
                 frames.render(r, t)
                 let t0 = DispatchTime.now().uptimeNanoseconds
                 c = frames.luma.withUnsafeBufferPointer { l in frames.chroma.withUnsafeBufferPointer { ch in
-                    det.process(luma: l.baseAddress!, lumaStride: frames.w, chroma: ch.baseAddress!, chromaStride: frames.w)
+                    det.process(luma: l.baseAddress!, lumaStride: frames.w, chroma: ch.baseAddress!, chromaStride: frames.w) ?? []
                 } }
                 cost += Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6; cands += c.count
                 if let p = r.position(at: t - 0.001) {

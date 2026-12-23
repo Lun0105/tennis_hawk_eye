@@ -179,8 +179,19 @@ final class SessionTests: XCTestCase {
             // 雙打時發球區仍以單打邊線為準。
             var s = Referee(format: f)
             s.prepareServe(server: .near, court: .deuce, notBefore: 0)
-            XCTAssertEqual(outcome(s.bounce(bounce(1, -5, 5, vy: 25, height: 2.6)))?.outcome, .fault)
+            XCTAssertEqual(outcome(s.bounce(bounce(1, -5, 5, vy: 25, height: 2.6), fromOverhead: true))?.outcome, .fault)
         }
+    }
+
+    /// 漏看發球、只看到之後的來回球時，落在發球區外不能逕判發球失誤。
+    func testUnseenServeOutsideBoxAsksInsteadOfFault() {
+        var r = Referee(format: .doubles)
+        r.prepareServe(server: .near, court: .deuce, notBefore: 0)
+        let o = r.bounce(bounce(1, -2, 9.8, vy: 18, height: 2.5))
+        XCTAssertNil(outcome(o))
+        guard case .pending(let p) = r.phase else { return XCTFail() }
+        XCTAssertNil(p.suggested)
+        XCTAssertEqual(p.options.count, 3)
     }
 
     func testIgnoresBallsThatAreNotServes() {

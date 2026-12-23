@@ -74,18 +74,26 @@ public struct PlayerTracker: Sendable {
             players[i].courtPosition = found[j].pos
             players[i].lastSeen = time
         }
-        let free = found.indices.filter { !usedD.contains($0) }.sorted { cost(found[$0].pos) < cost(found[$1].pos) }
+        let free = found.indices.filter { !usedD.contains($0) && canStart(found[$0].pos) }.sorted { cost(found[$0].pos) < cost(found[$1].pos) }
         for j in free {
             let current = players.filter { $0.side == side }
             if current.count >= perSide {
-                // 名額已滿：只有原球員消失一陣子後才由新框取代。
-                guard let k = players.indices.filter({ players[$0].side == side && time - players[$0].lastSeen > 0.6 })
-                    .min(by: { players[$0].lastSeen < players[$1].lastSeen }) else { break }
+                // 名額已滿：原球員消失一陣子，或其實是場邊的人（位置遠不如新框合理）才取代。
+                let mine = players.indices.filter { players[$0].side == side }
+                let gone = mine.filter { time - players[$0].lastSeen > 0.6 }.min { players[$0].lastSeen < players[$1].lastSeen }
+                let bystander = mine.max { cost(players[$0].courtPosition) < cost(players[$1].courtPosition) }
+                    .flatMap { cost(players[$0].courtPosition) > cost(found[j].pos) + 2 ? $0 : nil }
+                guard let k = gone ?? bystander else { break }
                 players.remove(at: k)
             }
             players.append(TrackedPlayer(id: nextID, side: side, box: found[j].box, courtPosition: found[j].pos, lastSeen: time))
             nextID += 1
         }
+    }
+
+    /// 球僮、線審與主審站在網柱旁或後牆前；球員可以跑到那裡，但不會從那裡開始出現。
+    private func canStart(_ p: Vec2) -> Bool {
+        abs(p.x) < Court.doublesHalfWidth + (abs(p.y) > 6 ? 3 : 0.8) && abs(p.y) < Court.halfLength + 3.5
     }
 
     /// 越靠近邊線外越可能是旁人。
@@ -96,5 +104,37 @@ public struct PlayerTracker: Sendable {
     public func nearest(toImage p: Vec2, side: CourtSide? = nil) -> TrackedPlayer? {
         players.filter { side == nil || $0.side == side }
             .min { $0.box.distance(to: p) / $0.box.height < $1.box.distance(to: p) / $1.box.height }
+    }
+}
+
+/// 人形偵測的搜尋區塊。偵測模型的輸入接近正方形，把整張寬畫面或扁長的遠端半場直接送進去，
+/// 人會被壓扁而漏掉；切成互相重疊的正方形後命中率高得多。
+public enum PlayerSearch {
+    public static func tiles(camera: CameraModel, far: Bool) -> [ImageRect] {
+        guard far else {
+            return row(from: 0, to: camera.width, top: 0, size: min(camera.height, camera.width), overlap: 0.5)
+        }
+        let x = Court.doublesHalfWidth + 3, y = Court.halfLength + 5
+        let corners = [-x, x].flatMap { x in
+            [camera.project(Vec3(x, 0, 0)), camera.project(Vec3(x, y, 2.6)), camera.project(Vec3(x, y, 0))]
+        }.compactMap { $0 }
+        guard corners.count == 6 else { return [] }
+        let x0 = max(corners.map(\.x).min()!, 0), x1 = min(corners.map(\.x).max()!, camera.width)
+        let y0 = corners.map(\.y).min()!, y1 = corners.map(\.y).max()!
+        // 區塊高度約為遠端半場的 2.7 倍，人的上下都留有背景。
+        let size = min(max(2.7 * (y1 - y0), 0.25 * camera.width), camera.height, camera.width)
+        guard x1 - x0 > 0.05 * camera.width else { return [] }
+        let top = min(max((y0 + y1) / 2 - size / 2, 0), camera.height - size)
+        return row(from: x0, to: x1, top: top, size: size, overlap: 0.27)
+    }
+
+    private static func row(from x0: Double, to x1: Double, top: Double, size: Double, overlap: Double) -> [ImageRect] {
+        let span = max(x1 - x0 - size, 0)
+        let n = Int((span / (size * (1 - overlap))).rounded(.up))
+        return (0...n).map { i in
+            let x = n == 0 ? (x0 + x1 - size) / 2 : x0 + span * Double(i) / Double(n)
+            let left = max(x, 0)
+            return ImageRect(minX: left, minY: top, maxX: left + size, maxY: top + size)
+        }
     }
 }

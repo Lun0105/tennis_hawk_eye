@@ -14,7 +14,12 @@ public struct CameraModel: Equatable, Sendable {
 
     public struct Correspondence: Sendable {
         public var world: Vec2, image: Vec2
-        public init(world: Vec2, image: Vec2) { self.world = world; self.image = image }
+        /// 有值時只約束這個方向：世界點落在通過 image、以此為法線的影像直線上即可。
+        public var normal: Vec2?
+        public var weight: Double
+        public init(world: Vec2, image: Vec2, normal: Vec2? = nil, weight: Double = 1) {
+            self.world = world; self.image = image; self.normal = normal; self.weight = weight
+        }
     }
 
     public enum CalibrationError: Error, Equatable {
@@ -89,6 +94,19 @@ public struct CameraModel: Equatable, Sendable {
         r0 = Vec3(a.x, b.x, n.x); r1 = Vec3(a.y, b.y, n.y); r2 = Vec3(a.z, b.z, n.z)
         t = c
 
+        try settle(points, knownFocal: knownFocal, pointSigma: pointSigma)
+    }
+
+    /// 以目前姿態為起點，改用新的約束（可為點或線）重新求解。
+    public func refitted(to points: [Correspondence], knownFocal: Double?, pointSigma: Double) throws -> CameraModel {
+        guard points.reduce(0, { $0 + ($1.normal == nil ? 2 : 1) }) >= 8 else { throw CalibrationError.notEnoughPoints }
+        var m = self
+        try m.settle(points, knownFocal: knownFocal, pointSigma: pointSigma)
+        return m
+    }
+
+    private mutating func settle(_ points: [Correspondence], knownFocal: Double?, pointSigma: Double) throws {
+        let plausible = (0.3 * width)...(6 * width)
         try refine(points, knownFocal: knownFocal)
         let sigma = max(pointSigma, calibrationError)
         guard let (_, ne) = linearized(points, knownFocal: knownFocal, sigma: sigma), let c = ne.inverse() else {
@@ -135,7 +153,8 @@ public struct CameraModel: Equatable, Sendable {
         var r: [Double] = []
         for p in pts {
             guard let q = project(Vec3(p.world.x, p.world.y, 0)) else { return nil }
-            r.append((q.x - p.image.x) / sigma); r.append((q.y - p.image.y) / sigma)
+            let e = (q - p.image) * (p.weight / sigma)
+            if let n = p.normal { r.append(e.dot(n)) } else { r.append(e.x); r.append(e.y) }
         }
         // 已知焦距以 1% 的不確定度約束；未知時僅給極弱的約束以避免發散。
         if let f = knownFocal { r.append(log(focal / f) / 0.01) } else { r.append(log(focal / (0.8 * width)) * 0.05) }

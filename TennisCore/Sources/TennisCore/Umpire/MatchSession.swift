@@ -48,7 +48,8 @@ public final class MatchSession {
         self.camera = camera
         self.match = match
         self.log = log
-        tracker = BallTracker(imageWidth: camera.width)
+        tracker = BallTracker(imageWidth: camera.width,
+                              minimumGravity: 9.81 * camera.focal / max(camera.depth(Vec3(0, Court.halfLength + 5, 0)), 1))
         analyzer = FlightAnalyzer(camera: camera)
         playerTracker = PlayerTracker(format: match.rules.format)
         referee = Referee(format: match.rules.format)
@@ -140,8 +141,9 @@ public final class MatchSession {
         let server = side(of: match.servingTeam)
         let boxes = playerTracker.players.filter { $0.side == server }.map(\.box)
         return tracker.path.contains { o in
+            // 發球擊球點約為身高的 1.5 倍；低機位時一般來回球也會貼著頭頂飛過，因此要求明顯高出頭部。
             t - o.time > 0.3 && t - o.time < 1.4 && boxes.contains {
-                o.position.y < $0.minY + 0.1 * $0.height && $0.distance(to: o.position) < 0.8 * $0.height
+                o.position.y < $0.minY - 0.15 * $0.height && $0.distance(to: o.position) < 0.8 * $0.height
             }
         }
     }

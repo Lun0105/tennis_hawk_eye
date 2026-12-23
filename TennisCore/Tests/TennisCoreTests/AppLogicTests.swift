@@ -47,4 +47,41 @@ final class AppLogicTests: XCTestCase {
         _ = m.apply(.pointWon(.a))
         XCTAssertEqual(say(.point(.near), .out, .pointWon(.a)), "出界，球員 1 贏得這一局，換邊")
     }
+
+    /// 球僮與主審站在網柱旁或後牆前，不能佔走球員的名額。
+    func testBystandersDoNotTakePlayerSlots() throws {
+        var rng = SeededRandom(2)
+        let sim = SimCamera(height: 2.5, behind: 8, x: 0), cam = try sim.calibrated(rng: &rng)
+        func box(_ x: Double, _ y: Double) -> ImageRect {
+            let foot = cam.project(Vec3(x, y, 0))!, head = cam.project(Vec3(x, y, 1.8))!, w = (foot.y - head.y) * 0.2
+            return ImageRect(minX: foot.x - w, minY: head.y, maxX: foot.x + w, maxY: foot.y)
+        }
+        let staff = [box(7.5, 0.5), box(-7.5, -0.5), box(0, 16.5)]
+        var t = PlayerTracker(format: .doubles)
+        for i in 0..<5 { t.process(time: Double(i) * 0.1, boxes: staff, camera: cam) }
+        XCTAssertTrue(t.players.isEmpty)
+        t.process(time: 0.6, boxes: staff + [box(2, 12.5), box(-2, 3)], camera: cam)
+        XCTAssertEqual(t.players.filter { $0.side == .far }.count, 2)
+    }
+
+    /// 搜尋區塊要是正方形、留在畫面內，並蓋住整個寬度。
+    func testPlayerSearchTiles() throws {
+        var rng = SeededRandom(3)
+        let sim = SimCamera(height: 2.5, behind: 8, x: 0), cam = try sim.calibrated(rng: &rng)
+        for far in [false, true] {
+            let tiles = PlayerSearch.tiles(camera: cam, far: far)
+            XCTAssertTrue((2...5).contains(tiles.count), "\(tiles.count) 塊")
+            for r in tiles {
+                XCTAssertEqual(r.width, r.height, accuracy: 0.01)
+                XCTAssertTrue(r.minX >= 0 && r.minY >= 0 && r.maxX <= cam.width + 0.01 && r.maxY <= cam.height + 0.01)
+            }
+            for (a, b) in zip(tiles, tiles.dropFirst()) { XCTAssertLessThan(b.minX, a.maxX) }
+            if far {
+                for x in [-5.0, 0, 5] {
+                    let p = cam.project(Vec3(x, 12.5, 1))!
+                    XCTAssertTrue(tiles.contains { $0.distance(to: p) == 0 })
+                }
+            }
+        }
+    }
 }

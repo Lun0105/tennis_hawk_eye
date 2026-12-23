@@ -30,6 +30,7 @@ final class FramePipeline: @unchecked Sendable {
     private var stillRequest: ((StillFrame?) -> Void)?
     private var latest: VideoFrame?
     private var visionBusy = false
+    private var searchesFar = false
     private var lastVision = 0.0
     private var lastPublish = 0.0
     private var lastDriftCheck = 0.0
@@ -102,8 +103,9 @@ final class FramePipeline: @unchecked Sendable {
             guard let detector, let session else { return }
             let candidates = withPlanes(frame.pixelBuffer) { y, ys, c, cs in
                 detector.process(luma: y, lumaStride: ys, chroma: c, chromaStride: cs)
-            } ?? []
-            let events = session.process(time: frame.time, candidates: candidates)
+            } ?? nil
+            // nil 是影片轉檔補上的重複格，沒有新資訊。
+            let events = candidates.map { session.process(time: frame.time, candidates: $0) } ?? []
             recorder?.append(frame.sampleBuffer, holdFrom: session.log.holdStart)
             forwardClipRequests(session)
             runVisionIfNeeded(frame, camera: session.camera)
@@ -156,20 +158,22 @@ final class FramePipeline: @unchecked Sendable {
         return StillFrame(image: image, luma: luma, width: w, height: h, focal: frame.focal ?? focal)
     }
 
-    // MARK: 球員與機位監控（約每秒 10 次，另一個佇列）
+    // MARK: 球員與機位監控（約每秒 10 次，近端與遠端輪流，另一個佇列）
 
     private func runVisionIfNeeded(_ frame: VideoFrame, camera: CameraModel) {
         guard !visionBusy, frame.time - lastVision > 0.095 else { return }
         visionBusy = true
         lastVision = frame.time
+        searchesFar.toggle()
+        let far = searchesFar
         let checkDrift = monitorsDrift && frame.time - lastDriftCheck > 5
         if checkDrift { lastDriftCheck = frame.time }
         let pixels = frame.pixelBuffer, time = frame.time
         visionQueue.async {
             #if DEBUG
-            let boxes = Demo.current?.people(at: time) ?? Self.detectPeople(pixels, camera: camera)
+            let boxes = Demo.current?.people(at: time) ?? Self.detectPeople(pixels, camera: camera, far: far)
             #else
-            let boxes = Self.detectPeople(pixels, camera: camera)
+            let boxes = Self.detectPeople(pixels, camera: camera, far: far)
             #endif
             let moved = checkDrift ? self.hasMoved(pixels, camera) : nil
             self.queue.async {
@@ -180,21 +184,14 @@ final class FramePipeline: @unchecked Sendable {
         }
     }
 
-    /// 遠端球員在整張畫面中太小，因此另外裁切遠端半場再偵測一次。
-    private static func detectPeople(_ pb: CVPixelBuffer, camera: CameraModel) -> [ImageRect] {
+    /// 遠端球員在整張畫面中太小，因此與近端分開、輪流偵測。
+    private static func detectPeople(_ pb: CVPixelBuffer, camera: CameraModel, far: Bool) -> [ImageRect] {
         let full = CIImage(cvPixelBuffer: pb)
         let height = full.extent.height
-        var regions = [full.extent]
-        let corners = [-Court.doublesHalfWidth - 3, Court.doublesHalfWidth + 3].flatMap { x in
-            [camera.project(Vec3(x, 0, 0)), camera.project(Vec3(x, Court.halfLength + 5, 2.6)), camera.project(Vec3(x, Court.halfLength + 5, 0))]
-        }.compactMap { $0 }
-        if let x0 = corners.map(\.x).min(), let x1 = corners.map(\.x).max(),
-           let y0 = corners.map(\.y).min(), let y1 = corners.map(\.y).max() {
+        return PlayerSearch.tiles(camera: camera, far: far).flatMap { t -> [ImageRect] in
             // CIImage 以左下為原點。
-            let r = CGRect(x: x0, y: height - y1, width: x1 - x0, height: y1 - y0).integral.intersection(full.extent)
-            if !r.isNull, r.width > 64, r.height > 64 { regions.append(r) }
-        }
-        return regions.flatMap { r -> [ImageRect] in
+            let r = CGRect(x: t.minX, y: height - t.maxY, width: t.width, height: t.height).integral.intersection(full.extent)
+            guard !r.isNull, r.width > 32, r.height > 32 else { return [] }
             let request = VNDetectHumanRectanglesRequest()
             request.upperBodyOnly = false
             let crop = full.cropped(to: r).transformed(by: CGAffineTransform(translationX: -r.minX, y: -r.minY))

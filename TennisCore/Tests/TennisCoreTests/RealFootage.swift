@@ -1,0 +1,137 @@
+import Foundation
+import XCTest
+@testable import TennisCore
+
+/// 用真實影片檢驗辨識（不在一般測試中執行）。
+/// REAL_NV12：原始 NV12 影格；REAL_CONFIG：片段、對點與人形框；REAL_OUT：輸出目錄。
+final class RealFootage: XCTestCase {
+    struct Config: Decodable {
+        var width: Int, height: Int, fps: Double
+        /// [起始格, 結束格, 發球方是否為近端]
+        var clips: [Clip]
+        var landmarks: [String: [Double]]
+        /// 影格 → 人形框 [minX, minY, maxX, maxY]
+        var people: [String: [[Double]]]
+        struct Clip: Decodable { var from: Int, to: Int, nearServes: Bool?, ad: Bool?, rate: Double? }
+    }
+
+    /// 設定檔中的對點視為正解；加上隨機的手動誤差後，自動貼線應回到正解。
+    func testCourt() throws {
+        try withFootage { c, data, _ in
+            let truth = try self.court(c), size = c.width * c.height * 3 / 2
+            var rng = SeededRandom(7)
+            let checks = [Vec2(-5.485, 11.885), Vec2(5.485, 11.885), Vec2(-4.115, 6.4), Vec2(4.115, -6.4), Vec2(0, -11.885)]
+            for (error, frames) in [(1.5, 1), (1.5, 9), (3.0, 9)] {
+                var axis = [Double](repeating: 0, count: 5)
+                var ok = 0, bad = 0, failed = 0, lines = 0, worst: [Double] = []
+                for clip in c.clips { for k in 0..<8 {
+                    let f = clip.from + (clip.to - clip.from) * k / 8 + 2
+                    let pts = CourtLandmark.required.map { l in
+                        CameraModel.Correspondence(world: l.position, image: truth.project(Vec3(l.position.x, l.position.y, 0))!
+                            + Vec2(rng.gauss(), rng.gauss()) * error)
+                    }
+                    guard let manual = try? CameraModel(points: pts, width: Double(c.width), height: Double(c.height)) else { continue }
+                    // 相鄰數格平均，降低壓縮雜訊並淡化走動的人。
+                    var mean = [UInt8](repeating: 0, count: c.width * c.height)
+                    data.withUnsafeBytes { raw in
+                        let b = raw.bindMemory(to: UInt8.self)
+                        for i in mean.indices {
+                            var sum = 0
+                            for j in 0..<frames { sum += Int(b[min(f + j * 3, clip.to - 1) * size + i]) }
+                            mean[i] = UInt8(sum / frames)
+                        }
+                    }
+                    mean.withUnsafeBufferPointer { raw in
+                        let y = raw.baseAddress!
+                        guard let r = CourtLineRefiner(luma: y, stride: c.width, width: c.width, height: c.height).refine(manual, knownFocal: nil) else { failed += 1; return }
+                        lines += r.matchedLines
+                        let errors = checks.map { q -> Double in
+                            let w = Vec3(q.x, q.y, 0)
+                            return (r.camera.project(w)! - truth.project(w)!).length
+                        }
+                        for i in 0..<5 { axis[i] += (r.camera.project(Vec3(checks[i].x, checks[i].y, 0))! - truth.project(Vec3(checks[i].x, checks[i].y, 0))!).y }
+                        let e = errors.max()!
+                        worst.append(e)
+                        if e > 3, frames == 9 { print("DETAIL \(f) \(errors.map { ($0 * 10).rounded() / 10 }) \(r.matchedLines) err \(r.camera.calibrationError)") }
+                        if e < 1.5 { ok += 1 } else { bad += 1 }
+                    }
+                } }
+                worst.sort()
+                print("ROW 對點誤差 \(error)px、平均 \(frames) 格：貼準 \(ok)、貼錯 \(bad)、放棄 \(failed)；最大偏差中位 \(worst.isEmpty ? -1 : worst[worst.count / 2]) 九成 \(worst[worst.count * 9 / 10]) 垂直偏差 \(axis.map { (($0 / Double(max(ok + bad, 1))) * 100).rounded() / 100 }) 平均線數 \(Double(lines) / Double(max(ok + bad, 1)))")
+            }
+        }
+    }
+
+    /// 逐段執行偵測與追蹤，輸出每格的候選點、球、球員與事件。
+    func testRun() throws {
+        try withFootage { c, data, out in
+            let camera = try self.court(c), size = c.width * c.height * 3 / 2
+            let only = ProcessInfo.processInfo.environment["REAL_CLIP"].flatMap(Int.init)
+            for (n, clip) in c.clips.enumerated() where only == nil || only == n {
+                var rows: [[String: Any]] = [], events: [[String: Any]] = [], final: [Int: (Double, Vec2)] = [:]
+                let detector = MotionBallDetector(width: c.width, height: c.height)
+                detector.configure(camera: camera)
+                var rules = MatchRules()
+                rules.format = .doubles
+                rules.serveOrder = clip.nearServes == false ? [2, 0, 3, 1] : [0, 2, 1, 3]
+                let players = (0..<4).map { Player(id: $0, name: "\($0)", team: $0 < 2 ? .a : .b) }
+                var match = try MatchEngine(rules: rules, players: players, nearTeam: .a)
+                if clip.ad == true { _ = match.apply(.pointWon(.a)) }
+                let session = MatchSession(camera: camera, match: match)
+                var f = clip.from
+                session.debugLog = { events.append(["f": f, "e": $0]) }
+                while f < clip.to {
+                    let t = Double(f - clip.from + 1) / c.fps * (clip.rate ?? 1)
+                    if let b = c.people["\(f)"] {
+                        session.updatePlayers(time: t, boxes: b.map { ImageRect(minX: $0[0], minY: $0[1], maxX: $0[2], maxY: $0[3]) })
+                    }
+                    let cs = data.withUnsafeBytes { raw -> [BallCandidate]? in
+                        let y = raw.bindMemory(to: UInt8.self).baseAddress! + f * size
+                        return detector.process(luma: y, lumaStride: c.width, chroma: y + c.width * c.height, chromaStride: c.width)
+                    }
+                    guard let cs else { f += 1; continue }
+                    let e = session.process(time: t, candidates: cs)
+                    if !e.isEmpty { events.append(["f": f, "s": "\(e)"]) }
+                    // 確認後會回頭補上前幾格，因此另存最終路徑。
+                    for (g, v) in final where v.0 > t - 0.6 { final[g] = nil }
+                    for o in session.debugTracker.path where o.time > t - 0.6 {
+                        final[clip.from + Int((o.time / (clip.rate ?? 1) * c.fps).rounded()) - 1] = (o.time, o.position)
+                    }
+                    let s = session.snapshot
+                    var row: [String: Any] = ["f": f, "c": cs.map { [$0.position.x, $0.position.y, $0.score, Double($0.area)] },
+                                              "p": s.players.map { [$0.box.minX, $0.box.minY, $0.box.maxX, $0.box.maxY, $0.side == .near ? 0 : 1] }]
+                    if let b = s.ball, t - b.time < 0.001 { row["b"] = [b.position.x, b.position.y] }
+                    if ProcessInfo.processInfo.environment["REAL_DEBUG"] != nil {
+                        let k = session.debugTracker
+                        row["t"] = k.tracks.map { [$0.obs.last!.position.x, $0.obs.last!.position.y, Double($0.obs.count), $0.evidence, $0.velocity.length, $0.travel, t - $0.lastTime] }
+                        if let p = k.primary { row["m"] = [p.obs.last!.position.x, p.obs.last!.position.y, Double(p.obs.count), p.evidence, t - p.lastTime] }
+                    }
+                    rows.append(row)
+                    f += 1
+                }
+                // 剪輯常在死球前就切走；補上幾秒空白讓「無人回擊」有機會成立。
+                let end = Double(clip.to - clip.from + 1) / c.fps * (clip.rate ?? 1)
+                for k in 0..<150 {
+                    let e = session.process(time: end + Double(k) / 30, candidates: [])
+                    if !e.isEmpty { events.append(["f": clip.to + k, "s": "\(e)"]) }
+                }
+                let j = try JSONSerialization.data(withJSONObject: ["rows": rows, "events": events, "path": Dictionary(uniqueKeysWithValues: final.map { ("\($0)", [$1.1.x, $1.1.y]) })])
+                try j.write(to: URL(fileURLWithPath: "\(out)/clip\(n).json"))
+                let mean = rows.reduce(0) { $0 + ($1["c"] as! [[Double]]).count } / max(rows.count, 1)
+                print("ROW 片段 \(n)：候選平均 \(mean)，有球 \(rows.filter { $0["b"] != nil }.count)/\(rows.count) 格，事件 \(events.count)")
+            }
+        }
+    }
+
+    func court(_ c: Config) throws -> CameraModel {
+        let pts = c.landmarks.map { CameraModel.Correspondence(world: CourtLandmark(rawValue: $0)!.position, image: Vec2($1[0], $1[1])) }
+        return try CameraModel(points: pts, width: Double(c.width), height: Double(c.height), pointSigma: 0.3)
+    }
+
+    func withFootage(_ body: (Config, Data, String) throws -> Void) throws {
+        let e = ProcessInfo.processInfo.environment
+        guard let v = e["REAL_NV12"], let k = e["REAL_CONFIG"], let o = e["REAL_OUT"] else { throw XCTSkip("未提供影片") }
+        try body(JSONDecoder().decode(Config.self, from: Data(contentsOf: URL(fileURLWithPath: k))),
+                 Data(contentsOf: URL(fileURLWithPath: v), options: .alwaysMapped), o)
+    }
+}
