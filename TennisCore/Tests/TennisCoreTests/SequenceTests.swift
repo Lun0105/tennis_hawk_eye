@@ -30,7 +30,7 @@ final class SequenceTests: XCTestCase {
         func team(_ s: CourtSide) -> Team { s == .near ? .a : .b }
 
         /// 依目前真正的比分，由該發球的人在正確的一側發球。
-        func play(_ r: Result) {
+        func play(_ r: Result, watch: ((SessionSnapshot) -> Void)? = nil) {
             let s: CourtSide = truth.servingTeam == .a ? .near : .far, o = s.other, f = o.sign
             let deuce: Double = truth.state.serveCourt == .deuce ? 1 : -1
             let j = Double.random(in: -0.3...0.3, using: &rng)
@@ -50,7 +50,7 @@ final class SequenceTests: XCTestCase {
                 : [serve(5, .afterBounce(0.4)), back, Shot(side: s, target: Vec2(1, f), flight: 0.8, end: .dead, hitsNet: true)]
             }
             let x = s == .near ? (deuce > 0 ? 0.9 : -0.3) : (deuce > 0 ? -1.1 : 0.25)
-            run(RallySimulator(serveFrom: Vec3(x, s.sign * 12, 2.7), shots: shots, fps: 30))
+            run(RallySimulator(serveFrom: Vec3(x, s.sign * 12, 2.7), shots: shots, fps: 30), watch: watch)
             switch r {
             case .fault: truth.apply(.fault)
             case .server: truth.apply(.pointWon(team(s)))
@@ -61,8 +61,8 @@ final class SequenceTests: XCTestCase {
         /// 每一球結束後，畫面上看得到的判定。
         var calls: [BallCall] { session.snapshot.calls }
 
-        func run(_ r: RallySimulator) {
-            events += r.run(session, sim, noise: 0.5, clutter: 2, tail: 5, offset: clock, rng: &rng)
+        func run(_ r: RallySimulator, watch: ((SessionSnapshot) -> Void)? = nil) {
+            events += r.run(session, sim, noise: 0.5, clutter: 2, tail: 5, offset: clock, watch: watch, rng: &rng)
             clock += r.end + 5.1
         }
     }
@@ -151,7 +151,7 @@ final class SequenceTests: XCTestCase {
                 decided += 1
                 guard let serve = calls.last(where: { $0.isServe && $0.counts }) else { continue }
                 XCTAssertEqual(d.outcome == .fault, serve.kind == .out || serve.kind == .net)
-                XCTAssertEqual(Phrases.ballCall(serve).contains("發球失誤"), d.outcome == .fault)
+                XCTAssertEqual(Phrases.ballCall(serve).contains("失誤"), d.outcome == .fault)
             }
         }
         print("ROW 模擬 \(played) 球，有標示 \(called)，有判決 \(decided)")
@@ -170,6 +170,24 @@ final class SequenceTests: XCTestCase {
         XCTAssertTrue(b.calls.contains { $0.isServe && $0.kind == .good })
         XCTAssertTrue(b.calls.contains { $0.hitter == .far && $0.kind == .good })
         XCTAssertFalse(b.events.contains { if case .decision = $0 { return true } else { return false } })
+    }
+
+    /// 每次發球都要依序顯示「等待 → 發球中 → 判定」，並標出是誰的第幾發。
+    func testServeStatusIsShownForEveryServe() throws {
+        let b = try Bench(seed: 6)
+        XCTAssertEqual(b.session.snapshot.serve, nil == b.session.match.state.winner ? ServeStatus(name: "球員 1", attempt: 1, stage: .waiting) : nil)
+        for (attempt, r) in [(1, Result.fault), (2, .fault), (3, .server)] {
+            let before = b.clock
+            var stages: [String] = [], named = Set<String>()
+            b.play(r) { s in
+                guard let v = s.serve, s.time < before + 4 else { return }
+                if stages.last != Phrases.stage(v) { stages.append(Phrases.stage(v)); named.insert(Phrases.server(v)) }
+            }
+            print("ROW 發球狀況", attempt, stages, named)
+            XCTAssertEqual(named, ["\(b.session.match.players[0].name) 第\(["一", "二", "三"][attempt - 1])發"])
+            XCTAssertTrue(stages.contains("發球中"))
+            XCTAssertTrue(stages.contains { r == .fault ? $0.contains("失誤") : $0.contains("界內") })
+        }
     }
 
     /// 先發球員選錯時要自動更正，結果和一開始就選對相同。

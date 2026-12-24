@@ -35,6 +35,8 @@ public struct SessionSnapshot: Sendable {
     public var lastCall: LineCall?
     /// 最近幾拍的判定，舊的在前。
     public var calls: [BallCall] = []
+    /// 目前這次發球的狀況；比賽結束後為 nil。
+    public var serve: ServeStatus?
     /// 每秒實際處理的影格數；太低時會漏看球。
     public var framesPerSecond = 0.0
     /// 實際發球的人一再和規則對不上，提醒使用者檢查設定。
@@ -72,6 +74,12 @@ public final class MatchSession {
     private var wonAt: Double?
     /// 逐球判定時，最近幾拍的判定。
     private var recentCalls: [BallCall] = []
+    /// 逐球判定時，目前這次發球的判定。
+    private var servedCall: BallCall?
+    /// 逐分推論時，每次發球是該分的第幾發。
+    private var attempts: [Int: Int] = [:]
+    /// 最近一次判決的時間，以及當時的發球方；判決後先停留幾秒再換成下一發。
+    private var settledAt = -Double.infinity
     private var nextCall = 1
     private var frameInterval = 0.0
     private var ballTrack: Int?
@@ -196,6 +204,7 @@ public final class MatchSession {
             log.close(marks: marks(b.reading), reason: b.reading.shots.count > 1 ? .noReturn : .serveOut, now: now)
         }
         readings[id] = (b.reading, record, b.calls)
+        settledAt = now
 
         let revised = best.steps.filter { $0.id != id } != verdicts
         verdicts = best.steps
@@ -234,6 +243,7 @@ public final class MatchSession {
             // 自動更正先發球員不屬於任何一球，要先套用。
             if let i = s.eventIndex { while m.events.count < i { m.apply(match.events[m.events.count]) } }
             let before = m
+            if let id = s.id { attempts[id] = before.state.faults + 1 }
             var milestones: [MatchMilestone] = [], decision: Decision?, winner: Team?
             let known = s.id.flatMap { readings[$0] }
             var status = RallyRecord.Status.decided
@@ -277,6 +287,7 @@ public final class MatchSession {
         sequence!.reset(match: match, ignoringBefore: now)
         origin = match
         readings = [:]
+        attempts = [:]
         verdicts = []
         wonAt = match.state.winner == nil ? nil : now
     }
@@ -287,9 +298,48 @@ public final class MatchSession {
         var out: [BallCall] = []
         for s in verdicts.suffix(3) {
             guard let id = s.id, let known = readings[id] else { continue }
-            out += Self.settled(known.calls, known.reading, serveID: id, as: s.verdict)
+            out += Self.settled(known.calls, known.reading, serveID: id, as: s.verdict).map { numbered($0, attempts[id] ?? 1) }
         }
-        return Array((out + sequence.calls + sequence.looseCalls).suffix(6))
+        out += sequence.calls.map { numbered($0, attemptNow(by: $0.hitter)) }
+        return Array((out + sequence.looseCalls).suffix(6))
+    }
+
+    private func numbered(_ c: BallCall, _ attempt: Int) -> BallCall {
+        var c = c
+        if c.isServe { c.attempt = attempt }
+        return c
+    }
+
+    /// 現在由這一邊發球的話是第幾發；和規則推算的發球方不同時，視為新的第一發。
+    private func attemptNow(by s: CourtSide) -> Int { side(of: match.servingTeam) == s ? match.state.faults + 1 : 1 }
+
+    private func serverName(_ s: CourtSide) -> String {
+        side(of: match.servingTeam) == s ? match.server.name : Phrases.name(of: team(on: s), in: match)
+    }
+
+    /// 依目前進度整理發球狀況。上一發的結果在判決後停留 3 秒，再換成等待下一發。
+    private func serveStatus(_ calls: [BallCall]) -> ServeStatus? {
+        guard match.state.winner == nil else { return nil }
+        func status(_ s: CourtSide, _ attempt: Int, _ stage: ServeStatus.Stage) -> ServeStatus { .init(name: serverName(s), attempt: attempt, stage: stage) }
+        func called(_ c: BallCall) -> ServeStatus { status(c.hitter, c.attempt ?? 1, .called(c)) }
+        let server = side(of: match.servingTeam)
+        if let sequence {
+            if let o = sequence.open {
+                if let c = calls.last(where: { $0.isServe && $0.id == o.id }) { return called(c) }
+                return status(o.side, attemptNow(by: o.side), .inFlight)
+            }
+            if now - settledAt < 3, let c = calls.last(where: { $0.isServe && $0.counts }) { return called(c) }
+            return status(server, match.state.faults + 1, .waiting)
+        }
+        switch referee.phase {
+        case .awaitingServe:
+            if now - settledAt < 3, let servedCall { return called(servedCall) }
+            return status(server, match.state.faults + 1, .waiting)
+        case .serveInFlight:
+            return status(server, match.state.faults + 1, .inFlight)
+        case .rally, .pending:
+            return servedCall.map(called) ?? status(server, match.state.faults + 1, .inFlight)
+        }
     }
 
     private static func settled(_ calls: [BallCall], _ r: RallyReading, serveID: Int, as v: ScoreDecoder.Verdict) -> [BallCall] {
@@ -320,9 +370,10 @@ public final class MatchSession {
 
     // MARK: 逐球判定
 
-    private func remember(_ kind: BallCall.Kind, time: Double, hitter: CourtSide, isServe: Bool, point: Vec3, landing: LineCall?, isGuess: Bool, counts: Bool) {
+    private func remember(_ kind: BallCall.Kind, time: Double, hitter: CourtSide, isServe: Bool, point: Vec3?, landing: LineCall?, isGuess: Bool, counts: Bool) {
         recentCalls.append(BallCall(id: nextCall, time: time, hitter: hitter, isServe: isServe, kind: kind, point: point,
-                                    landing: landing, isGuess: isGuess, counts: counts))
+                                    landing: landing, isGuess: isGuess, counts: counts, attempt: isServe ? match.state.faults + 1 : nil))
+        if isServe { servedCall = recentCalls.last }
         nextCall += 1
         if recentCalls.count > 6 { recentCalls.removeFirst() }
     }
@@ -356,6 +407,7 @@ public final class MatchSession {
             var inPlay = false
             if case .awaitingServe = referee.phase {} else { inPlay = true }
             let out = referee.bounce(b, fromOverhead: wasAboveServer(before: b.time))
+            if out.contains(.serveStarted) { servedCall = nil }
             rememberBounce(b, out, isServe: wasServe || out.contains(.serveStarted), inPlay: inPlay || out.contains(.serveStarted))
             // 沒看到擊球瞬間的發球，由落地時間回推。
             if out.contains(.serveStarted) { log.begin(at: b.time - 0.8, match: match) }
@@ -374,7 +426,7 @@ public final class MatchSession {
             let overhead = k.after.y > 0 && k.imagePosition.y < p.box.minY + 0.1 * p.box.height
             let wasPending = isPending
             let out = referee.hit(side: p.side, overhead: overhead, time: k.time)
-            if out.contains(.serveStarted) { log.begin(at: k.time, match: match) }
+            if out.contains(.serveStarted) { log.begin(at: k.time, match: match); servedCall = nil }
             if !wasPending {
                 var isServe = false
                 if case .serveInFlight = referee.phase { isServe = true }
@@ -434,6 +486,16 @@ public final class MatchSession {
             log.markPending(p, now: now)
             return [.pending(p)]
         case .decision(let d):
+            // 沒看到落地就判失誤，或先前標成界內：讓發球的判定和判決一致。
+            if d.outcome == .fault {
+                let kind: BallCall.Kind = d.reason == .serveNet ? .net : .out
+                if servedCall == nil {
+                    remember(kind, time: now, hitter: side(of: match.servingTeam), isServe: true, point: nil, landing: nil, isGuess: true, counts: true)
+                } else if servedCall?.kind == .good {
+                    servedCall?.settle(as: kind)
+                    if let c = servedCall, let i = recentCalls.firstIndex(where: { $0.id == c.id }) { recentCalls[i] = c }
+                }
+            }
             return [settle(d)]
         }
     }
@@ -459,6 +521,7 @@ public final class MatchSession {
         } else {
             log.settle(d, winner: winner, eventIndex: index, before: before, now: now)
         }
+        settledAt = now
         restartSequence()
         prepareServe(delay: 1.5)
         return .decision(d, milestones: milestones)
@@ -534,7 +597,9 @@ public final class MatchSession {
         s.hitterID = hitterID
         s.lastCall = lastCall
         s.disagreesWithRules = sequence?.decoder.disagreesWithRules ?? false
-        s.calls = visibleCalls.filter { now - $0.time < 12 }
+        let calls = visibleCalls
+        s.calls = calls.filter { now - $0.time < 12 }
+        s.serve = serveStatus(calls)
         s.framesPerSecond = frameInterval > 0 ? 1 / frameInterval : 0
         s.rallies = log.records
         s.ralliesRevision = log.revision
