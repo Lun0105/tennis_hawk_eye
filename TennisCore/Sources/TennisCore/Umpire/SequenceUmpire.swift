@@ -104,6 +104,11 @@ struct SequenceUmpire: Sendable {
     /// 影片結束時，把還沒收尾的球判讀完。
     mutating func finish(time: Double) -> Update { analyze(now: time, isFinal: true) }
 
+    /// 很久沒有人發球時，檢查比賽是否其實已經結束。
+    mutating func concludeMatch(now: Double, after limit: Double) -> Bool {
+        open == nil && decoder.concludeMatch(now: now, after: limit)
+    }
+
     private mutating func analyze(now: Double, isFinal: Bool) -> Update {
         var working = arcs
         reader.fitter.markBounces(&working)
@@ -136,7 +141,7 @@ struct SequenceUmpire: Sendable {
             if isFinal || next < .infinity || now > quiet + wait && !flying {
                 let ball = Ball(serve: s, reading: reader.read(shots, serve: s), calls: reader.calls(shots, serve: s, now: .infinity))
                 closedAt = max(quiet, s.time)
-                decoder.add(.init(id: s.id, side: s.side, deuce: reader.deuceEvidence(s), isTossOnly: s.arc == nil, reading: ball.reading),
+                decoder.add(.init(id: s.id, time: s.time, side: s.side, deuce: reader.deuceEvidence(s), isTossOnly: s.arc == nil, reading: ball.reading),
                             replaysLets: decoder.best.match.rules.replaysLets)
                 lastServeTime = s.time
                 out.finished.append(ball)
@@ -162,7 +167,6 @@ struct SequenceUmpire: Sendable {
 
     /// 發球落地後有沒有看到它彈起。看到就立刻採用；沒看到則要等到該出現的時間過了才算。
     private func rebound(of a: FlightArc, now: Double) -> Bool? {
-        guard !a.bounceSeen else { return nil }
         if reader.fitter.sawRebound(of: a, in: recentTracks + tracker.tracks, length: tracker.length) { return true }
         return now > a.landingTime + 0.75 ? false : nil
     }

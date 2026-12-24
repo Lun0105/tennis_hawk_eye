@@ -75,6 +75,8 @@ public final class MatchSession {
     /// 推論的起點：開賽時，或最近一次人工修改後。
     private var origin: MatchEngine
     private var wonAt: Double?
+    /// 比賽結束是因為久久沒人發球才推定的，可能只是休息。
+    private var wonBySilence = false
     /// 逐球判定時，最近幾拍的判定。
     private var recentCalls: [BallCall] = []
     /// 逐球判定時，目前這次發球的判定。
@@ -171,17 +173,32 @@ public final class MatchSession {
 
     private func processSequence(_ time: Double, _ candidates: [BallCandidate]) -> [SessionEvent] {
         // 比賽結束後再觀察一陣子：若其實還沒結束，下一次發球會讓比分修正回來。
-        if let wonAt, time - wonAt > 30 { return [] }
+        if let wonAt, time - wonAt > (wonBySilence ? 300 : 30) { return [] }
         let update = sequence!.process(time: time, candidates: candidates)
         updateTrail(time)
         if let h = sequence!.hitter { markHitter(side: h, near: nil) }
-        return follow(update)
+        // 兩分之間偶爾會隔二、三十秒，等久一點才不會提早宣布結束。
+        return follow(update) + concludeFromSilence(after: 30)
     }
 
     /// 影片播完時，判讀最後一球。
     public func finish() -> [SessionEvent] {
         guard sequence != nil, wonAt == nil else { return [] }
-        return follow(sequence!.finish(time: now))
+        // 影片已經播完，不會再有人發球，不必等那麼久。
+        return follow(sequence!.finish(time: now)) + concludeFromSilence(after: 15)
+    }
+
+    /// 久久沒有下一次發球，表示最後一分其實結束了比賽。
+    private func concludeFromSilence(after limit: Double) -> [SessionEvent] {
+        guard wonAt == nil, sequence!.concludeMatch(now: now, after: limit) else { return [] }
+        let best = sequence!.decoder.best
+        verdicts = best.steps
+        match = best.match
+        wonAt = now
+        wonBySilence = true
+        _ = rewriteLog(best.steps, latest: best.steps.last(where: { $0.id != nil })?.id ?? 0)
+        prepareServe(delay: 0)
+        return [.corrected(announcesScore: true)]
     }
 
     private func updateTrail(_ time: Double) {
@@ -226,6 +243,7 @@ public final class MatchSession {
         let inferred = Self.inferredServer(best.match, since: origin), before = Self.inferredServer(match, since: origin)
         match = best.match
         wonAt = match.state.winner == nil ? nil : wonAt ?? now
+        wonBySilence = false
         let (decision, milestones) = rewriteLog(best.steps, latest: id)
         prepareServe(delay: 0)
         debugLog?("ball \(b.serve.time) → \(step.verdict) revised \(revised)")
@@ -305,6 +323,7 @@ public final class MatchSession {
         attempts = [:]
         verdicts = []
         wonAt = match.state.winner == nil ? nil : now
+        wonBySilence = false
     }
 
     /// 畫面要顯示的判定。已結束的球依目前採用的比分改寫，因此後來更正時也會跟著變。

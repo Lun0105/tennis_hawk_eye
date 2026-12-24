@@ -231,6 +231,26 @@ final class SequenceTests: XCTestCase {
         XCTAssertEqual(b.calls.last(where: \.isServe)?.kind, .out)
     }
 
+    /// 很快又發球像是剛才失誤；隔很久才發球，或一直沒人發球，像是一分已結束。
+    func testServeIntervalHintsWhetherThePointEnded() {
+        XCTAssertGreaterThan(ScoreDecoder.intervalCost(8, endedPoint: false), ScoreDecoder.intervalCost(8, endedPoint: true))
+        XCTAssertGreaterThan(ScoreDecoder.intervalCost(25, endedPoint: true), ScoreDecoder.intervalCost(25, endedPoint: false))
+        XCTAssertGreaterThan(ScoreDecoder.silenceCost(30, endedPoint: true), ScoreDecoder.silenceCost(30, endedPoint: false))
+        // 影響有上限，休息再久也不會壓過看得清楚的球。
+        XCTAssertLessThan(ScoreDecoder.intervalCost(600, endedPoint: true) - ScoreDecoder.intervalCost(600, endedPoint: false), 1.51)
+    }
+
+    /// 看到球彈起比較像界內；只憑落點不能有十足把握。
+    func testCalibratedServeIsNotOverconfident() {
+        for far in [true, false] {
+            let seen = PointReader.calibratedServe(net: 0.03, inside: 0.98, isFar: far, rebound: true)
+            let unseen = PointReader.calibratedServe(net: 0.03, inside: 0.98, isFar: far, rebound: false)
+            XCTAssertGreaterThan(seen, 0.7); XCTAssertLessThan(seen, 0.92)
+            XCTAssertLessThan(unseen, seen)
+            XCTAssertLessThan(PointReader.calibratedServe(net: 0.95, inside: 0.5, isFar: far, rebound: false), 0.3)
+        }
+    }
+
     func testStyleFollowsCameraHeight() throws {
         var rng = SeededRandom(1)
         let match = try MatchEngine(rules: MatchRules(), players: Player.defaults(for: .singles), nearTeam: .a)

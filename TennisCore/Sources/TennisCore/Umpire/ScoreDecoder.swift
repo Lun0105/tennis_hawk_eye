@@ -6,6 +6,8 @@ struct ScoreDecoder: Sendable {
     /// 一次發球的證據。
     struct Evidence: Sendable {
         var id: Int
+        /// 發球的時間。
+        var time: Double
         var side: CourtSide
         var deuce: Double
         var isTossOnly: Bool
@@ -33,10 +35,55 @@ struct ScoreDecoder: Sendable {
         var match: MatchEngine
         var score: Double
         var steps: [Step] = []
+        /// 上一次發球的時間；中間漏看過一球就不知道了。
+        var lastServe: Double?
+        /// 上一次發球結束了一分。
+        var endedPoint = false
     }
 
     private(set) var hypotheses: [Hypothesis]
     private static let width = 60
+
+    /// 發球間隔的常態：失誤後很快再發，一分結束後則要撿球、走位。取自 8 局實拍（中位數約 10 與 24 秒）。
+    private static let retry = (mean: log(10.0), sigma: 0.4), nextPoint = (mean: log(24.0), sigma: 0.5)
+    /// 間隔只能當旁證；有人打得快，有人中途聊天、撿球，影響設上限。
+    private static let timingLimit = 1.5
+
+    /// 對數勝算 z 支持「一分已結束」時，某個推論的得分。
+    private static func timing(_ z: Double, endedPoint: Bool) -> Double {
+        let z = min(max(z, -timingLimit), timingLimit)
+        return (endedPoint ? z : 0) - log(1 + exp(z))
+    }
+
+    /// 隔了 gap 秒才發下一球。
+    static func intervalCost(_ gap: Double, endedPoint: Bool) -> Double {
+        func fit(_ p: (mean: Double, sigma: Double)) -> Double {
+            let d = (log(gap) - p.mean) / p.sigma
+            return -log(p.sigma) - 0.5 * d * d
+        }
+        return timing(fit(nextPoint) - fit(retry), endedPoint: endedPoint)
+    }
+
+    /// 已經等了 wait 秒還沒有人發球。
+    static func silenceCost(_ wait: Double, endedPoint: Bool) -> Double {
+        func remaining(_ p: (mean: Double, sigma: Double)) -> Double {
+            max(0.5 * erfc((log(wait) - p.mean) / p.sigma / 2.0.squareRoot()), 1e-4)
+        }
+        return timing(log(remaining(nextPoint) / remaining(retry)), endedPoint: endedPoint)
+    }
+
+    /// 整場的最後一分沒有下一次發球可以佐證。等了 limit 秒都沒有人再發球，
+    /// 而且「比賽已結束」因此成為最可能的推論時，就採用它。之後若又有人發球，比分會自動修正回來。
+    mutating func concludeMatch(now: Double, after limit: Double) -> Bool {
+        guard best.match.state.winner == nil, let t = best.lastServe, now - t >= limit else { return false }
+        func rank(_ h: Hypothesis) -> Double {
+            h.score + (h.lastServe.map { Self.silenceCost(max(now - $0, 1), endedPoint: h.endedPoint) } ?? 0)
+        }
+        guard let top = hypotheses.indices.max(by: { rank(hypotheses[$0]) < rank(hypotheses[$1]) }),
+              hypotheses[top].match.state.winner != nil else { return false }
+        hypotheses.insert(hypotheses.remove(at: top), at: 0)
+        return true
+    }
 
     init(match: MatchEngine) {
         hypotheses = [Hypothesis(match: match, score: 0)]
@@ -92,6 +139,10 @@ struct ScoreDecoder: Sendable {
                 case .point(let s): q.match.apply(.pointWon(team(s, q.match)))
                 }
             }
+            if v != .notServe {
+                q.lastServe = id == nil ? nil : e.time
+                q.endedPoint = q.match.state.pointsPlayed > h.match.state.pointsPlayed
+            }
             q.steps.append(Step(id: id, verdict: v, eventIndex: index, isWrongServer: wrong))
             return q
         }
@@ -112,6 +163,7 @@ struct ScoreDecoder: Sendable {
             let wrong = team(e.side, h.match) != h.match.servingTeam
             var c = wrong ? -6.0 : 0
             c -= log(1 + exp(h.match.state.serveCourt == .deuce ? -e.deuce : e.deuce))
+            if let t = h.lastServe, e.time - t > 1 { c += Self.intervalCost(e.time - t, endedPoint: h.endedPoint) }
             func cost(_ p: Double) -> Double { c + log(max(p, 1e-3)) }
             if replaysLets { put(advance(h, .replay, cost(r.replay), id: e.id, wrong: wrong)) }
             put(advance(h, .outcome(.fault), cost(r.fault), id: e.id, wrong: wrong))

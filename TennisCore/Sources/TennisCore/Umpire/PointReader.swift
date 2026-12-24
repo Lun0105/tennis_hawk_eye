@@ -36,6 +36,18 @@ struct RallyReading: Sendable {
     /// 發球本身的掛網機率與落點；沒看到發球時為 nil。
     var serve: (net: Double, call: LineCall)?
 
+    /// 把發球失誤與否往校準過的機率拉近三成。拉得更多，單看一球更準，但整場比分反而變差。
+    mutating func lean(toward good: Double, weight: Double = 0.3) {
+        let won = nearWins + farWins, total = won + fault
+        guard won > 0, total > 0 else { return }
+        func logit(_ p: Double) -> Double { log(p / (1 - p)) }
+        let own = logit(min(max(won / total, 0.01), 0.99)), other = logit(min(max(good, 0.02), 0.98))
+        let q = 1 / (1 + exp(-((1 - weight) * own + weight * other)))
+        fault = total * (1 - q)
+        nearWins *= total * q / won
+        farWins *= total * q / won
+    }
+
     /// 把推論出的結果寫成判決，原因取自與結果相符的證據。
     func decision(_ o: RallyOutcome, confidence: Double) -> Decision {
         var d = Decision(outcome: o, reason: .noReturn, call: nil, isGuess: confidence < 0.8)
@@ -247,7 +259,26 @@ struct PointReader: Sendable {
 
     // MARK: 結果
 
-    private struct Assessment { var net: Double, inside: Double, call: LineCall, netHeight: Double? }
+    private struct Assessment {
+        var net: Double, inside: Double, call: LineCall, netHeight: Double?
+        /// 依實拍發球校準過的界內機率；不是發球時為 nil。
+        var serveIn: Double?
+    }
+
+    /// 由掛網機率、落點界內機率與是否看到彈起，推算發球界內的機率。
+    /// 只看落點會過度自信：以為看到落地的發球裡，實際約只有一半是好球。係數取自 8 局實拍的 122 次發球。
+    static func calibratedServe(net: Double, inside: Double, isFar: Bool, rebound: Bool?) -> Double {
+        func logit(_ p: Double) -> Double { log(p / (1 - p)) }
+        let n = logit(min(max(net, 0.02), 0.97)), i = logit(min(max(inside, 0.02), 0.98))
+        let z: Double
+        if let rebound {
+            let seen = rebound ? (isFar ? 0.98 : 1.14) : 0
+            z = -1.62 + (isFar ? 0.54 : 0) - 0.28 * n + 0.29 * i + seen
+        } else {
+            z = -1.34 + (isFar ? 0.39 : 0) - 0.36 * n + 0.32 * i
+        }
+        return 1 / (1 + exp(-z))
+    }
 
     private static func normal(_ z: Double) -> Double { 0.5 * erfc(-z / 2.0.squareRoot()) }
 
@@ -275,6 +306,7 @@ struct PointReader: Sendable {
         let sigma = Vec2((far ? 0.35 : 0.2) + 0.8 * ahead, (far ? 0.9 : 0.35) + 2.2 * ahead)
         let half = isServe ? Court.singlesHalfWidth : Court.halfWidth(format), length = isServe ? Court.serviceLine : Court.halfLength
         var inside = Self.normal((length - y) / sigma.y) * Self.normal((half - abs(a.landing.x)) / sigma.x)
+        let serveIn = isServe ? Self.calibratedServe(net: net, inside: inside, isFar: far, rebound: rebound) : nil
         // 發球必須落在斜對角的發球區；拋球位置只是推測左右區，所以不完全採信。
         if isServe, abs(deuce) > 2 { inside *= 0.1 + 0.9 * Self.normal((deuce > 0 ? -1 : 1) * a.landing.x * h / sigma.x) }
         // 發球過網落地後，多半看得到它彈起；掛網的球則很少有吻合的軌跡。比例取自 8 局實拍的 122 次發球。
@@ -290,7 +322,7 @@ struct PointReader: Sendable {
         }
         let region = CourtRegion(minX: -half, maxX: half, minY: h > 0 ? 0 : -length, maxY: h > 0 ? length : 0)
         return Assessment(net: net, inside: inside, call: judge.judge(a.landing.horizontal, sigma: sigma, time: a.landingTime, region: region),
-                          netHeight: a.netHeight)
+                          netHeight: a.netHeight, serveIn: serveIn)
     }
 
     // MARK: 逐拍判定
@@ -327,11 +359,17 @@ struct PointReader: Sendable {
             let k = isServe ? 0.4 : 0.12
             p[1] *= k; p[2] *= k
         }
-        let total = p.reduce(0, +), i = p.indices.max { p[$0] < p[$1] }!
-        let sure = isServe ? 0.9 : 0.75 // 發球區小，同樣的落點誤差更容易判錯。
+        var i = p.indices.max { p[$0] < p[$1] }!
+        var isGuess = p[i] < 0.75 * p.reduce(0, +)
+        if let good = e.serveIn {
+            // 發球先用校準過的機率決定界內或失誤，再看失誤是掛網還是出界。
+            let bad = (1 - good) * (returned ? 0.4 : 1), sure = good / (good + bad)
+            i = sure >= 0.5 ? 0 : p[1] >= p[2] ? 1 : 2
+            isGuess = max(sure, 1 - sure) < 0.7
+        }
         let point = i == 2 ? Vec3(min(max(a.landing.x, -Court.doublesHalfWidth), Court.doublesHalfWidth), 0, 0.9) : Vec3(a.landing.x, a.landing.y, 0)
         return BallCall(id: id, time: a.landingTime, hitter: shot.by, isServe: isServe, kind: [.good, .out, .net][i],
-                        point: point, landing: i == 2 ? nil : e.call, isGuess: p[i] < sure * total, counts: counts)
+                        point: point, landing: i == 2 ? nil : e.call, isGuess: isGuess, counts: counts)
     }
 
     func read(_ shots: [Shot], serve sighting: ServeSighting) -> RallyReading {
@@ -361,6 +399,7 @@ struct PointReader: Sendable {
             : 0.12 + 0.76 * (end.map { (1 - $0.net) * $0.inside } ?? 0.5)
         r.nearWins = good * (last.by == .near ? win : 1 - win)
         r.farWins = good * (last.by == .far ? win : 1 - win)
+        if let p = serve?.serveIn { r.lean(toward: p) }
         return r
     }
 
