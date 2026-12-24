@@ -35,11 +35,15 @@ public struct RulePresets: Codable, Equatable, Sendable {
     public init() {}
 
     public static let builtIn: [RulePreset] = {
-        var oneSet = RuleSet(), eleven = RuleSet()
+        var oneSet = RuleSet(), eleven = RuleSet(), practice = RuleSet()
         oneSet.traditional.setsToWin = 1
         eleven.system = .rally
+        practice.system = .rally
+        practice.rally.pointsPerGame = 6
+        practice.serveAttempts = 4
+        practice.switchEnds = false
         return [RulePreset(name: "標準三盤兩勝", rules: RuleSet()), RulePreset(name: "一盤決勝", rules: oneSet),
-                RulePreset(name: "搶 11 分", rules: eleven)]
+                RulePreset(name: "搶 11 分", rules: eleven), RulePreset(name: "練習賽 6 分（4 次發球）", rules: practice)]
     }()
 
     /// 與目前規則相同的組合；使用者自己存的優先。

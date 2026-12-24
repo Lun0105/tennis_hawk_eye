@@ -16,16 +16,10 @@ final class LiveMatch {
         case playing
     }
 
-    struct Landing: Identifiable {
-        let id = UUID()
-        var call: LineCall
-    }
-
     let setup: MatchSetup
     private(set) var stage: Stage = .starting
     private(set) var snapshot: SessionSnapshot?
     private(set) var camera: CameraModel?
-    private(set) var landings: [Landing] = []
     /// 最近一次判決的說明，數秒後消失。
     private(set) var banner: String?
     private(set) var cameraMoved = false
@@ -134,7 +128,6 @@ final class LiveMatch {
         lastPoints = c.points
         self.camera = camera
         cameraMoved = false
-        landings = []
         source.endCalibration()
         pipeline.begin(camera: camera, match: match, log: log, config: setup.refereeConfig, snapped: c.isSnapped)
         stage = .playing
@@ -152,18 +145,15 @@ final class LiveMatch {
         }
         for e in events {
             switch e {
-            case .lineCall(let c):
-                landings.append(Landing(call: c))
-                if landings.count > 6 { landings.removeFirst() }
-            case .serveStarted:
-                landings = []
             case .decision(let d, _):
                 show(Phrases.banner(d, near: nearTeamBefore(d, s), match: s.match))
+            case .serverInferred(let t):
+                show(Phrases.serverInferred(t, in: s.match))
             case .serveReplayed:
                 show(Phrases.letReplay)
             case .corrected(let score):
                 if score { show("更正比分 · \(s.match.spokenScore)") }
-            case .pending, .resumed:
+            case .lineCall, .serveStarted, .pending, .resumed:
                 break
             }
             if let speech = Phrases.speech(for: e, match: s.match) { announcer.say(speech) }

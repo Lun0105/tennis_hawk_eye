@@ -14,14 +14,16 @@ final class SequenceTests: XCTestCase {
         var truth: MatchEngine
         var events: [SessionEvent] = []
 
-        init(seed: UInt64, points: Int = 6) throws {
+        /// wrongServer：設定的先發球員和實際相反。
+        init(seed: UInt64, points: Int = 6, wrongServer: Bool = false) throws {
             rng = SeededRandom(seed)
             sim = SimCamera(height: 1.15, behind: 5.6, x: -0.2, fov: 69, aim: 2.6)
             let cam = try sim.calibrated(clickError: 0.3, rng: &rng)
             var rules = MatchRules()
             rules.system = .rally; rules.rally.pointsPerGame = points; rules.serveAttempts = 4; rules.switchEnds = false
             truth = try MatchEngine(rules: rules, players: Player.defaults(for: .singles), nearTeam: .a)
-            session = MatchSession(camera: cam, match: truth)
+            if wrongServer { rules.serveOrder = [1, 0] }
+            session = MatchSession(camera: cam, match: try MatchEngine(rules: rules, players: Player.defaults(for: .singles), nearTeam: .a))
             XCTAssertLessThan(cam.position.z, MatchSession.lowCamera)
         }
 
@@ -55,6 +57,9 @@ final class SequenceTests: XCTestCase {
             case .receiver: truth.apply(.pointWon(team(o)))
             }
         }
+
+        /// 每一球結束後，畫面上看得到的判定。
+        var calls: [BallCall] { session.snapshot.calls }
 
         func run(_ r: RallySimulator) {
             events += r.run(session, sim, noise: 0.5, clutter: 2, tail: 5, offset: clock, rng: &rng)
@@ -129,6 +134,62 @@ final class SequenceTests: XCTestCase {
         XCTAssertEqual(b.session.match.state, before)
         b.play(.receiver)
         XCTAssertEqual(b.session.match.state.points, b.truth.state.points)
+    }
+
+    /// 幾乎每一球都要標出判定，而且計入的判定要和計分結果一致。
+    func testNearlyEveryBallIsCalled() throws {
+        var played = 0, called = 0, decided = 0
+        for seed in 21...26 {
+            let b = try Bench(seed: UInt64(seed))
+            for r in [Result.server, .fault, .receiver, .server, .fault, .receiver] {
+                let begin = b.clock, n = b.events.count
+                b.play(r)
+                played += 1
+                let calls = b.calls.filter { $0.time > begin }
+                if !calls.isEmpty { called += 1 }
+                guard case .decision(let d, _)? = b.events[n...].last(where: { if case .decision = $0 { return true } else { return false } }) else { continue }
+                decided += 1
+                guard let serve = calls.last(where: { $0.isServe && $0.counts }) else { continue }
+                XCTAssertEqual(d.outcome == .fault, serve.kind == .out || serve.kind == .net)
+                XCTAssertEqual(Phrases.ballCall(serve).contains("發球失誤"), d.outcome == .fault)
+            }
+        }
+        print("ROW 模擬 \(played) 球，有標示 \(called)，有判決 \(decided)")
+        XCTAssertGreaterThan(Double(called), 0.85 * Double(played))
+        XCTAssertGreaterThan(Double(decided), 0.85 * Double(played))
+    }
+
+    /// 球落地後很快就標出來，不必等到死球才一起出現。
+    func testCallsAppearBeforeThePointEnds() throws {
+        let b = try Bench(seed: 6)
+        let r = RallySimulator(serveFrom: Vec3(0.9, -12, 2.7), shots: [
+            Shot(side: .near, target: Vec2(-2, 5), flight: 0.7, spin: 0.1, end: .afterBounce(0.4)),
+            Shot(side: .far, target: Vec2(1, -8.5), flight: 1.3, end: .afterBounce(0.5)),
+            Shot(side: .near, target: Vec2(-1, 8), flight: 1.2, end: .afterBounce(0.1))], fps: 30)
+        b.events += r.run(b.session, b.sim, noise: 0.5, clutter: 2, tail: 0.3, rng: &b.rng)
+        XCTAssertTrue(b.calls.contains { $0.isServe && $0.kind == .good })
+        XCTAssertTrue(b.calls.contains { $0.hitter == .far && $0.kind == .good })
+        XCTAssertFalse(b.events.contains { if case .decision = $0 { return true } else { return false } })
+    }
+
+    /// 先發球員選錯時要自動更正，結果和一開始就選對相同。
+    func testWrongFirstServerIsCorrected() throws {
+        let right = try Bench(seed: 7), wrong = try Bench(seed: 7, wrongServer: true)
+        for r in Self.plan.prefix(6) { right.play(r); wrong.play(r) }
+        XCTAssertEqual(wrong.events.filter { $0 == .serverInferred(.a) }.count, 1)
+        XCTAssertFalse(right.events.contains(.serverInferred(.b)))
+        XCTAssertGreaterThan(right.session.match.state.pointsPlayed, 2)
+        XCTAssertEqual(wrong.session.match.state.points, right.session.match.state.points)
+        XCTAssertEqual(wrong.session.match.servingTeam, right.session.match.servingTeam)
+        for t in [Team.a, .b] { XCTAssertEqual(wrong.session.log.records.filter { $0.winner == t }.count, wrong.session.match.state.points[t.rawValue]) }
+    }
+
+    /// 遠端的拋球被近端球員擋住，仍要認得出這次發球。
+    func testServeWithCoveredTossIsJudged() throws {
+        let b = try Bench(seed: 8)
+        b.run(RallySimulator(serveFrom: Vec3(0.25, 12, 2.7), shots: [Shot(side: .far, target: Vec2(-2, -8.6), flight: 0.7, spin: 0.1, end: .dead)], fps: 30, toss: false))
+        XCTAssertTrue(b.events.contains { if case .decision(let d, _) = $0 { return d.outcome == .fault } else { return false } })
+        XCTAssertEqual(b.calls.last(where: \.isServe)?.kind, .out)
     }
 
     func testStyleFollowsCameraHeight() throws {

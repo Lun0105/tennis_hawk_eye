@@ -136,7 +136,7 @@ struct PointReader: Sendable {
                 found.append(.init(id: r.id, time: next?.start ?? r.end, side: .near, x: r.p0.x, arc: next, quality: next == nil ? 0.6 : 1))
             }
         }
-        if tossLeavesFrame { found += servesWithoutToss(arcs) }
+        found += tossLeavesFrame ? servesWithoutToss(arcs) : coveredServes(arcs)
 
         var out: [ServeSighting] = []
         for s in found.sorted(by: { $0.time < $1.time }) {
@@ -159,6 +159,16 @@ struct PointReader: Sendable {
                 return .init(id: r.id, time: r.start, side: .far, x: nil, arc: r, quality: 0.5)
             }
             return nil
+        }
+    }
+
+    /// 遠端的拋球被近端球員擋住時的備援：場上安靜了幾秒後，遠端打來一顆快球。
+    private func coveredServes(_ arcs: [FlightArc]) -> [ServeSighting] {
+        arcs.compactMap { r in
+            guard r.v0.y < -16, r.n >= 8, r.depthSigma < 3, r.score > 0.6, r.p0.z > 0.8, r.v0.z < 3, abs(r.p0.x) < 5,
+                  !arcs.contains(where: { $0.id != r.id && $0.start > r.start - 4 && $0.start < r.start - 0.1 && $0.score > 0.6 && $0.n > 8 && ($0.speed > 8 || isFarToss($0)) })
+            else { return nil }
+            return .init(id: r.id, time: r.start - max(0, 12 - r.p0.y) / 25, side: .far, x: nil, arc: r, quality: 0.5)
         }
     }
 
@@ -261,6 +271,43 @@ struct PointReader: Sendable {
         let region = CourtRegion(minX: -half, maxX: half, minY: h > 0 ? 0 : -length, maxY: h > 0 ? length : 0)
         return Assessment(net: net, inside: inside, call: judge.judge(a.landing.horizontal, sigma: sigma, time: a.landingTime, region: region),
                           netHeight: a.netHeight)
+    }
+
+    // MARK: 逐拍判定
+
+    /// 判定來回中已經落地的每一拍；now 之後才會落地的先不判。
+    func calls(_ shots: [Shot], serve s: ServeSighting, now: Double) -> [BallCall] {
+        var out: [BallCall] = []
+        for (i, shot) in shots.enumerated() where !shot.isHidden {
+            let returned = i + 1 < shots.count
+            if let c = call(shot, id: i == 0 ? s.id : shot.arcs[0].id, isServe: i == 0, deuce: i == 0 ? deuceEvidence(s) : 0,
+                            returned: returned, now: now, counts: true) { out.append(c) }
+        }
+        return out
+    }
+
+    /// 沒有認出發球時，單獨一段像是用力擊出的球。撿球、拋接球速度慢，不算。
+    func looseCall(_ a: FlightArc, now: Double) -> BallCall? {
+        guard a.speed > max(9, 2.2 * a.depthSigma), a.n >= 8, a.score > 0.6, a.depthSigma < 3,
+              isFromBackcourt(a, a.hitter, 3) || a.speed > 14 else { return nil }
+        return call(Shot(by: a.hitter, time: a.start, arcs: [a]), id: a.id, isServe: false, deuce: 0, returned: false, now: now, counts: false)
+    }
+
+    private func call(_ shot: Shot, id: Int, isServe: Bool, deuce: Double, returned: Bool, now: Double, counts: Bool) -> BallCall? {
+        let a = primary(shot)
+        guard returned || a.bounceSeen || now > a.landingTime + 0.15 else { return nil }
+        let e = assess(shot, isServe: isServe, deuce: deuce)
+        var p = [(1 - e.net) * e.inside, (1 - e.net) * (1 - e.inside), e.net]
+        if returned {
+            // 對手打回來了，多半是好球；發球失誤後順手打回來的情形較常見。
+            let k = isServe ? 0.4 : 0.12
+            p[1] *= k; p[2] *= k
+        }
+        let total = p.reduce(0, +), i = p.indices.max { p[$0] < p[$1] }!
+        let sure = isServe ? 0.9 : 0.75 // 發球區小，同樣的落點誤差更容易判錯。
+        let point = i == 2 ? Vec3(min(max(a.landing.x, -Court.doublesHalfWidth), Court.doublesHalfWidth), 0, 0.9) : Vec3(a.landing.x, a.landing.y, 0)
+        return BallCall(id: id, time: a.landingTime, hitter: shot.by, isServe: isServe, kind: [.good, .out, .net][i],
+                        point: point, landing: i == 2 ? nil : e.call, isGuess: p[i] < sure * total, counts: counts)
     }
 
     func read(_ shots: [Shot], serve sighting: ServeSighting) -> RallyReading {

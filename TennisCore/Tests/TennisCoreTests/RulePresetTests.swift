@@ -51,7 +51,7 @@ final class RulePresetTests: XCTestCase {
 
     func testSummaries() {
         XCTAssertEqual(RulePresets.builtIn.map { Phrases.scoring($0.rules) },
-                       ["三盤兩勝 · 6 局一盤 · 4 分一局 · Deuce · 搶七", "一盤 · 6 局一盤 · 4 分一局 · Deuce · 搶七", "一局 11 分 · 領先 2 分 · 每 2 分換發球"])
+                       ["三盤兩勝 · 6 局一盤 · 4 分一局 · Deuce · 搶七", "一盤 · 6 局一盤 · 4 分一局 · Deuce · 搶七", "一局 11 分 · 領先 2 分 · 每 2 分換發球", "一局 6 分 · 領先 2 分 · 每 2 分換發球"])
     }
 
     /// 擦網重發要跟著組合儲存與套用，沒有這個欄位的舊存檔也要讀得出來。

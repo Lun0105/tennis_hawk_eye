@@ -77,8 +77,6 @@ extension GraphicsContext {
 struct TrackingOverlay: View {
     let snapshot: SessionSnapshot
     let camera: CameraModel
-    let landings: [LiveMatch.Landing]
-
     var body: some View {
         Canvas { ctx, size in
             let map = ImageMapping(image: CGSize(width: camera.width, height: camera.height), in: size)
@@ -87,7 +85,7 @@ struct TrackingOverlay: View {
                 ctx.fillRegion(snapshot.serviceBox, camera, map, color: Theme.ball.opacity(0.16))
             }
             drawPlayers(ctx, map)
-            for l in landings { drawLanding(ctx, map, l.call, latest: l.id == landings.last?.id) }
+            for c in snapshot.calls.suffix(4) { drawCall(ctx, map, c, latest: c.id == snapshot.calls.last?.id) }
             drawBall(ctx, map)
         }
         .allowsHitTesting(false)
@@ -112,9 +110,9 @@ struct TrackingOverlay: View {
         if let b = snapshot.ball { ctx.strokeBall(b.position, map) }
     }
 
-    private func drawLanding(_ ctx: GraphicsContext, _ map: ImageMapping, _ c: LineCall, latest: Bool) {
-        guard let q = camera.project(Vec3(c.position.x, c.position.y, 0)) else { return }
-        ctx.fillLanding(at: map.view(q), color: c.color, label: latest ? Phrases.call(c) : nil)
+    private func drawCall(_ ctx: GraphicsContext, _ map: ImageMapping, _ c: BallCall, latest: Bool) {
+        guard let q = c.point.flatMap(camera.project) else { return }
+        ctx.fillLanding(at: map.view(q), color: c.color, label: latest ? Phrases.ballCall(c) : nil)
     }
 }
 
@@ -165,6 +163,44 @@ extension LineCall {
         case .out: return Theme.out
         case .uncertain: return Theme.unsure
         }
+    }
+}
+
+extension BallCall {
+    var color: Color {
+        if isGuess { return Theme.unsure }
+        switch kind {
+        case .good: return Theme.inside
+        case .out, .net: return Theme.out
+        case .netCord: return Theme.unsure
+        }
+    }
+}
+
+/// 最近幾拍的判定，最新的在最上面並放大。
+struct CallList: View {
+    let snapshot: SessionSnapshot
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            ForEach(Array(snapshot.calls.suffix(4).reversed().enumerated()), id: \.element.id) { i, c in
+                HStack(spacing: 6) {
+                    Text(name(c)).foregroundStyle(.white.opacity(0.75))
+                    Text(Phrases.ballCall(c)).foregroundStyle(c.color)
+                    if !c.counts { Text("未計分").foregroundStyle(.white.opacity(0.6)) }
+                }
+                .font(i == 0 ? .headline : .caption.weight(.semibold))
+                .padding(.horizontal, 10).padding(.vertical, i == 0 ? 6 : 3)
+                .background(.black.opacity(i == 0 ? 0.7 : 0.5), in: .capsule)
+                .opacity(1 - 0.18 * Double(i))
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func name(_ c: BallCall) -> String {
+        let near = snapshot.match.state.nearTeam
+        return Phrases.name(of: c.hitter == .near ? near : near.other, in: snapshot.match)
     }
 }
 

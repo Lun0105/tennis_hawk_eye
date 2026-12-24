@@ -40,6 +40,23 @@ public enum Phrases {
         }
     }
 
+    /// 單一拍的判定，例如「發球失誤 · 掛網」「界外約 40 公分」。
+    public static func ballCall(_ c: BallCall) -> String {
+        var s: String
+        switch c.kind {
+        case .good: s = "界內"
+        case .net: s = "掛網"
+        case .netCord: s = "擦網重發"
+        case .out:
+            s = c.point == nil ? "沒看到落點" : "界外"
+            if let l = c.landing, l.verdict == .out, l.margin < 0 {
+                s += l.margin <= -1 ? String(format: "約 %.1f 公尺", -l.margin) : "約 \(max(Int((-l.margin * 10).rounded()) * 10, 10)) 公分"
+            }
+        }
+        if c.isServe { s = c.kind == .out || c.kind == .net ? "發球失誤 · \(s)" : "發球\(s)" }
+        return (c.isGuess ? "推測 · " : "") + s
+    }
+
     public static func serveStatus(_ m: MatchEngine) -> String {
         let court = m.state.serveCourt == .deuce ? "右區" : "左區"
         let n = m.rules.serveAttempts
@@ -94,6 +111,8 @@ public enum Phrases {
         return guess + (m.state.faults > 0 ? "發球失誤 · \(why) · 還有 \(left) 次機會" : "回合結束 · \(why) · \(faultLimit(m))")
     }
 
+    public static func serverInferred(_ t: Team, in m: MatchEngine) -> String { "改由 \(name(of: t, in: m)) 先發球" }
+
     public static let letReplay = "發球擦網 · 重發，不扣機會"
 
     public static func mark(_ k: RallyMark, in m: MatchEngine) -> String {
@@ -106,6 +125,7 @@ public enum Phrases {
     /// 語音播報；沒有需要說的則為 nil。match 為事件發生後的狀態。
     public static func speech(for e: SessionEvent, match m: MatchEngine) -> String? {
         switch e {
+        case .serverInferred(let t): return serverInferred(t, in: m)
         case .serveReplayed: return "擦網，重發"
         case .corrected(let score): return score ? "更正比分，\(m.spokenScore)" : "更正前面的判決"
         case .pending(let p):

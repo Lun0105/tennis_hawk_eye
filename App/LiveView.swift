@@ -30,7 +30,7 @@ struct LiveView: View {
         return ZStack {
             VideoLayerView(layer: live.pipeline.displayLayer).ignoresSafeArea()
             if let s = live.snapshot, let c = live.camera {
-                TrackingOverlay(snapshot: s, camera: c, landings: live.landings).ignoresSafeArea()
+                TrackingOverlay(snapshot: s, camera: c).ignoresSafeArea()
                 hud(s)
             }
         }
@@ -100,6 +100,17 @@ struct LiveView: View {
             }
             if live.videoEnded {
                 Text("影片播放完畢").padding(8).background(.regularMaterial, in: .capsule)
+            }
+            if let s = live.snapshot {
+                if s.framesPerSecond > 0, s.framesPerSecond < 25 {
+                    Text("每秒只處理 \(Int(s.framesPerSecond)) 格，容易漏判；請改用 1080p 或關閉錄影")
+                        .padding(8).background(Theme.unsure, in: .capsule).foregroundStyle(.black)
+                }
+                if s.disagreesWithRules {
+                    Text("發球的人和規則對不上，請檢查規則或更換發球員")
+                        .padding(8).background(Theme.unsure, in: .capsule).foregroundStyle(.black)
+                }
+                CallList(snapshot: s)
             }
         }
         .font(.footnote.weight(.semibold))

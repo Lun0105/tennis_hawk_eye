@@ -8,6 +8,8 @@ public enum SessionEvent: Equatable, Sendable {
     case resumed
     /// 發球擦網後落在發球區內，依規則重發：不計失誤也不計分。
     case serveReplayed
+    /// 由實際發球看出開賽前選錯了先發球員，已自動更正。
+    case serverInferred(Team)
     /// 依後來的發球修正了先前的判決。announcesScore：這次沒有別的判決會報分。
     case corrected(announcesScore: Bool)
 }
@@ -31,6 +33,12 @@ public struct SessionSnapshot: Sendable {
     /// 目前（或最近一次）擊球的球員。
     public var hitterID: Int?
     public var lastCall: LineCall?
+    /// 最近幾拍的判定，舊的在前。
+    public var calls: [BallCall] = []
+    /// 每秒實際處理的影格數；太低時會漏看球。
+    public var framesPerSecond = 0.0
+    /// 實際發球的人一再和規則對不上，提醒使用者檢查設定。
+    public var disagreesWithRules = false
     public var pending: PendingDecision?
     public var isRallyActive = false
     public var match: MatchEngine
@@ -57,11 +65,15 @@ public final class MatchSession {
     /// 逐分推論的裁判；使用逐球判定時為 nil。
     private var sequence: SequenceUmpire?
     /// 逐分推論中，各次發球的判讀與逐球紀錄。
-    private var readings: [Int: (reading: RallyReading, record: Int?)] = [:]
+    private var readings: [Int: (reading: RallyReading, record: Int?, calls: [BallCall])] = [:]
     private var verdicts: [ScoreDecoder.Step] = []
     /// 推論的起點：開賽時，或最近一次人工修改後。
     private var origin: MatchEngine
     private var wonAt: Double?
+    /// 逐球判定時，最近幾拍的判定。
+    private var recentCalls: [BallCall] = []
+    private var nextCall = 1
+    private var frameInterval = 0.0
     private var ballTrack: Int?
     private var ballTrail: [BallObservation] = []
     /// 測試與現場調校用：輸出每個飛行事件與裁判反應。
@@ -107,6 +119,7 @@ public final class MatchSession {
 
     public func process(time: Double, candidates: [BallCandidate]) -> [SessionEvent] {
         guard time > now else { return [] }
+        if now > 0, time - now < 1 { frameInterval += (time - now - frameInterval) * (frameInterval == 0 ? 1 : 0.03) }
         now = time
         if sequence != nil { return processSequence(time, candidates) }
         tracker.process(time: time, candidates: candidates)
@@ -182,10 +195,11 @@ public final class MatchSession {
         } else {
             log.close(marks: marks(b.reading), reason: b.reading.shots.count > 1 ? .noReturn : .serveOut, now: now)
         }
-        readings[id] = (b.reading, record)
+        readings[id] = (b.reading, record, b.calls)
 
         let revised = best.steps.filter { $0.id != id } != verdicts
         verdicts = best.steps
+        let inferred = Self.inferredServer(best.match, since: origin), before = Self.inferredServer(match, since: origin)
         match = best.match
         wonAt = match.state.winner == nil ? nil : wonAt ?? now
         let (decision, milestones) = rewriteLog(best.steps, latest: id)
@@ -193,6 +207,7 @@ public final class MatchSession {
         debugLog?("ball \(b.serve.time) → \(step.verdict) revised \(revised)")
 
         var out: [SessionEvent] = []
+        if inferred != before { out.append(.serverInferred(inferred ?? origin.servingTeam)) }
         if let c = b.reading.call, step.verdict != .notServe { lastCall = c; out.append(.lineCall(c)) }
         var scored = false
         switch step.verdict {
@@ -207,10 +222,17 @@ public final class MatchSession {
         return out
     }
 
+    private static func inferredServer(_ m: MatchEngine, since origin: MatchEngine) -> Team? {
+        guard m.events.count > origin.events.count, case .setServer = m.events[origin.events.count] else { return nil }
+        return origin.servingTeam.other
+    }
+
     /// 依目前最可能的推論，從頭改寫每一球的紀錄；回傳最新一球的判決。
     private func rewriteLog(_ steps: [ScoreDecoder.Step], latest: Int) -> (Decision?, [MatchMilestone]) {
         var m = origin, result: (Decision?, [MatchMilestone]) = (nil, [])
         for s in steps {
+            // 自動更正先發球員不屬於任何一球，要先套用。
+            if let i = s.eventIndex { while m.events.count < i { m.apply(match.events[m.events.count]) } }
             let before = m
             var milestones: [MatchMilestone] = [], decision: Decision?, winner: Team?
             let known = s.id.flatMap { readings[$0] }
@@ -259,7 +281,70 @@ public final class MatchSession {
         wonAt = match.state.winner == nil ? nil : now
     }
 
+    /// 畫面要顯示的判定。已結束的球依目前採用的比分改寫，因此後來更正時也會跟著變。
+    private var visibleCalls: [BallCall] {
+        guard let sequence else { return recentCalls }
+        var out: [BallCall] = []
+        for s in verdicts.suffix(3) {
+            guard let id = s.id, let known = readings[id] else { continue }
+            out += Self.settled(known.calls, known.reading, serveID: id, as: s.verdict)
+        }
+        return Array((out + sequence.calls + sequence.looseCalls).suffix(6))
+    }
+
+    private static func settled(_ calls: [BallCall], _ r: RallyReading, serveID: Int, as v: ScoreDecoder.Verdict) -> [BallCall] {
+        var out = calls
+        if v != .notServe, !out.contains(where: \.isServe), let s = r.shots.first {
+            // 只看到拋球、沒看到發出去的球：結果是由前後文推得的。
+            out.insert(BallCall(id: serveID, time: s.time, hitter: s.by, isServe: true, kind: v == .outcome(.fault) ? .out : .good,
+                                point: nil, landing: nil, isGuess: true, counts: true), at: 0)
+        }
+        let serve = out.firstIndex(where: \.isServe)
+        switch v {
+        case .notServe:
+            for i in out.indices { out[i].counts = false }
+        case .replay:
+            if let serve { out[serve].kind = .netCord }
+        case .outcome(.fault):
+            if let serve, out[serve].kind == .good { out[serve].settle(as: (r.serve?.net ?? 0) > 0.5 ? .net : .out) }
+        case .outcome(.point(let side)):
+            if let serve { out[serve].settle(as: .good) }
+            // 最後一拍沒看到時，不能把結果算在前一拍頭上。
+            if r.shots.count > 1, r.shots.last?.isHidden == false, let i = out.indices.last, !out[i].isServe {
+                if out[i].hitter == side { out[i].settle(as: .good) }
+                else if out[i].kind == .good { out[i].settle(as: r.netProbability > 0.5 ? .net : .out) }
+            }
+        }
+        return out
+    }
+
     // MARK: 逐球判定
+
+    private func remember(_ kind: BallCall.Kind, time: Double, hitter: CourtSide, isServe: Bool, point: Vec3, landing: LineCall?, isGuess: Bool, counts: Bool) {
+        recentCalls.append(BallCall(id: nextCall, time: time, hitter: hitter, isServe: isServe, kind: kind, point: point,
+                                    landing: landing, isGuess: isGuess, counts: counts))
+        nextCall += 1
+        if recentCalls.count > 6 { recentCalls.removeFirst() }
+    }
+
+    /// 逐球判定時，每次落地都留下判定；不在比賽中的球也標示，但不計分。
+    private func rememberBounce(_ b: BounceEvent, _ out: [RefereeOutput], isServe: Bool, inPlay: Bool) {
+        let side = CourtSide(y: b.position.y), hitter = b.hitter ?? side.other
+        let p = Vec3(b.position.x, b.position.y, 0)
+        for case .decision(let d) in out where d.reason == .net || d.reason == .serveNet {
+            return remember(.net, time: b.time, hitter: hitter, isServe: d.reason == .serveNet, point: Vec3(p.x, 0, 0.9), landing: nil, isGuess: d.isGuess, counts: true)
+        }
+        let call = out.lazy.compactMap { if case .call(let c) = $0 { return c } else { return nil } }.first
+        if call == nil {
+            // 彈跳後的第二次落地不是新的一拍；慢慢滾動或拋接的球也不判。
+            guard side != hitter, b.incoming.length > 8, b.time - (recentCalls.last?.time ?? -.infinity) > 1 else { return }
+        }
+        let half = Court.halfWidth(match.rules.format)
+        let c = call ?? LineJudge().judge(b.position, sigma: b.sigma, time: b.time,
+            region: CourtRegion(minX: -half, maxX: half, minY: side == .near ? -Court.halfLength : 0, maxY: side == .near ? 0 : Court.halfLength))
+        remember(c.bestGuessIn ? .good : .out, time: b.time, hitter: hitter, isServe: isServe, point: p, landing: c,
+                 isGuess: c.verdict == .uncertain, counts: inPlay || call != nil)
+    }
 
     private func handle(_ e: FlightEvent) -> [RefereeOutput] {
         switch e {
@@ -268,7 +353,10 @@ public final class MatchSession {
             let wasPending = isPending
             var wasServe = false
             if case .serveInFlight = referee.phase { wasServe = true }
+            var inPlay = false
+            if case .awaitingServe = referee.phase {} else { inPlay = true }
             let out = referee.bounce(b, fromOverhead: wasAboveServer(before: b.time))
+            rememberBounce(b, out, isServe: wasServe || out.contains(.serveStarted), inPlay: inPlay || out.contains(.serveStarted))
             // 沒看到擊球瞬間的發球，由落地時間回推。
             if out.contains(.serveStarted) { log.begin(at: b.time - 0.8, match: match) }
             if !wasPending || out.contains(.resumed) {
@@ -445,6 +533,9 @@ public final class MatchSession {
         s.players = playerTracker.players
         s.hitterID = hitterID
         s.lastCall = lastCall
+        s.disagreesWithRules = sequence?.decoder.disagreesWithRules ?? false
+        s.calls = visibleCalls.filter { now - $0.time < 12 }
+        s.framesPerSecond = frameInterval > 0 ? 1 / frameInterval : 0
         s.rallies = log.records
         s.ralliesRevision = log.revision
         if case .pending(let p) = referee.phase { s.pending = p }

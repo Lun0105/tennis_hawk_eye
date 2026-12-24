@@ -196,9 +196,14 @@ final class RealFootage: XCTestCase {
             var rules = MatchRules()
             rules.format = .singles; rules.system = .rally; rules.rally.pointsPerGame = 6
             rules.serveAttempts = 4; rules.switchEnds = false
+            // REAL_RULES=default：模擬忘了改規則，仍是標準賽制。
+            if ProcessInfo.processInfo.environment["REAL_RULES"] == "default" { rules = MatchRules(); rules.format = .singles }
             rules.serveOrder = game.first == "N" ? [0, 1] : [1, 0]
             var u = SequenceUmpire(camera: try court(c), match: try MatchEngine(rules: rules, players: Player.defaults(for: .singles), nearTeam: .a))
             var balls: [(ball: SequenceUmpire.Ball, live: ScoreDecoder.Verdict, at: Double, sure: Double)] = [], t = 0.0
+            var warned = 0, shown = Set<Int>(), loose = Set<Int>(), delays: [Double] = []
+            // REAL_DROP：模擬手機處理不及而隨機掉格的比例。
+            let drop = Double(ProcessInfo.processInfo.environment["REAL_DROP"] ?? "0")!
             func collect(_ x: SequenceUmpire.Update) {
                 for b in x.finished {
                     balls.append((b, u.decoder.best.steps.last { $0.id == b.serve.id }!.verdict, t, u.decoder.confidence(of: b.serve.id)))
@@ -206,7 +211,12 @@ final class RealFootage: XCTestCase {
             }
             for (i, row) in frames.enumerated() {
                 t = Double(i) / c.fps
-                guard let row else { continue }
+                guard let row, Double.random(in: 0..<1) >= drop else { continue }
+                defer {
+                    if u.decoder.disagreesWithRules { warned += 1 }
+                    for c in u.calls where !shown.contains(c.id) { shown.insert(c.id); delays.append(t - c.time) }
+                    for c in u.looseCalls where !loose.contains(c.id) { loose.insert(c.id) }
+                }
                 collect(u.process(time: t, candidates: row.map { BallCandidate(position: Vec2($0[0], $0[1]), area: Int($0[2]), score: $0[3]) }))
             }
             collect(u.finish(time: t))
@@ -220,6 +230,7 @@ final class RealFootage: XCTestCase {
             }
             var found = 0, live = 0, final = 0, sequence = ""
             var before = try MatchEngine(rules: rules, players: Player.defaults(for: .singles), nearTeam: .a)
+            if case .setServer(let id)? = u.decoder.best.match.events.first { before.apply(.setServer(id)) }
             for s in u.decoder.best.steps {
                 guard case .outcome(let o) = s.verdict else { continue }
                 let n = before.state.pointsPlayed, team = before.servingTeam
@@ -239,12 +250,40 @@ final class RealFootage: XCTestCase {
                                  letter(l), end, sure, at - (r.shots.last!.time), b.serve.x ?? 9, r.shots.count, r.shots.last!.by == .near ? "N" : "F", r.shots.last!.time, r.netProbability, r.call?.probabilityIn ?? -1, p.x, p.y, r.fault, r.nearWins, r.farWins))
                 }
             }
+            // 逐拍判定：被打回來的球應判界內；發球與最後一拍以標準答案核對。
+            var tally = [String: [Int]]()
+            func count(_ k: String, _ ok: Bool, _ guess: Bool) {
+                var v = tally[k] ?? [0, 0, 0, 0]
+                v[guess ? 2 : 0] += 1; if ok { v[guess ? 3 : 1] += 1 }
+                tally[k] = v
+            }
+            for (b, _, _, _) in balls {
+                guard let truth = game.serves.first(where: { abs($0.t - b.serve.time) < 1.5 })?.o else { continue }
+                if let c = b.calls.first(where: \.isServe), truth != "let" { count("發球", (c.kind == .good) == (truth != "x"), c.isGuess) }
+                if truth == "N" || truth == "F", b.reading.shots.count > 1, let c = b.calls.last, !c.isServe {
+                    count("最後一拍", (c.kind == .good) == ((c.hitter == .near) == (truth == "N")), c.isGuess)
+                }
+            }
+            print("ROW WARN \(game.name) 規則提醒佔 \(100 * warned / frames.count)%")
+            print("ROW CALL \(game.name) 即時標出 \(shown.count) 拍，落地後中位 \(String(format: "%.2f", delays.sorted()[delays.count / 2])) 秒；未計分 \(loose.count) 拍")
+            for (k, v) in tally.sorted(by: { $0.key < $1.key }) { print("ROW CALL \(game.name) \(k) 有把握 \(v[1])/\(v[0]) 推測 \(v[3])/\(v[2])") }
             let s = u.decoder.best.match.state
             print("ROW \(game.name) 比分 N\(s.games[0] > 0 || s.games[1] > 0 ? "\(sequence.filter { $0 == "N" }.count)" : "\(s.points[0])")-F\(sequence.filter { $0 == "F" }.count) 序列 \(sequence) 真 \(game.winners) \(sequence == game.winners ? "✓" : "✗") 發球 \(found)/\(game.serves.count) 多 \(balls.count - found) 當下對 \(live) 最後對 \(final)")
         }
     }
 
     func court(_ c: Config) throws -> CameraModel {
+        // REAL_JITTER：模擬只用四個點、手動拖曳有誤差的校正（像素）。
+        let e = ProcessInfo.processInfo.environment
+        if let j = e["REAL_JITTER"].flatMap(Double.init) {
+            var rng = SeededRandom(UInt64(e["REAL_SEED"] ?? "1")!)
+            let pts = CourtLandmark.required.compactMap { m in
+                c.landmarks[m.rawValue].map { CameraModel.Correspondence(world: m.position, image: Vec2($0[0], $0[1]) + Vec2(rng.gauss(), rng.gauss()) * j) }
+            }
+            let cam = try CameraModel(points: pts, width: Double(c.width), height: Double(c.height), knownFocal: e["REAL_FOCAL"].flatMap(Double.init), pointSigma: 2)
+            print(String(format: "ROW 相機 高 %.2f 後 %.2f 焦距 %.0f", cam.position.z, -cam.position.y - Court.halfLength, cam.focal))
+            return cam
+        }
         let pts = c.landmarks.map { CameraModel.Correspondence(world: CourtLandmark(rawValue: $0)!.position, image: Vec2($1[0], $1[1])) }
         return try CameraModel(points: pts, width: Double(c.width), height: Double(c.height), pointSigma: 0.3)
     }

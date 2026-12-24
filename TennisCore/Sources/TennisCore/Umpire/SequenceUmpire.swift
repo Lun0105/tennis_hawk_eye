@@ -7,6 +7,8 @@ struct SequenceUmpire: Sendable {
     struct Ball: Sendable {
         var serve: ServeSighting
         var reading: RallyReading
+        /// 這一球中每一拍的判定。
+        var calls: [BallCall] = []
     }
 
     struct Update: Sendable {
@@ -23,14 +25,22 @@ struct SequenceUmpire: Sendable {
     /// 正在進行的發球。
     private(set) var open: ServeSighting?
     private var openShots: [Shot] = []
+    /// 進行中這一球每一拍的判定，以及沒認出發球時單獨的擊球。
+    private(set) var calls: [BallCall] = []
+    private(set) var looseCalls: [BallCall] = []
     private var refits: [Int: (x: Double, arc: FlightArc?)] = [:]
     private var lastServeTime = -Double.infinity
     private var ignoreBefore = -Double.infinity
     private var lastAnalysis = -Double.infinity
+    private var closedAt = -Double.infinity
     private var isDirty = false
 
-    /// 多久沒有新的來回就算死球：對手最晚約在落地後 1.8 秒內回擊，再加上弧線收尾的時間。
-    private static let silence = 2.3
+    /// 落地後多久沒有新的來回就算死球。已明確掛網或出界時不必久等；
+    /// 再短就會搶在對手回擊之前判決（以實拍練習賽驗證過）。
+    private static func patience(_ last: BallCall?) -> Double {
+        guard let last, last.kind != .good, !last.isGuess else { return 1.5 }
+        return 0.8
+    }
 
     init(camera: CameraModel, match: MatchEngine) {
         reader = PointReader(camera: camera, format: match.rules.format)
@@ -69,7 +79,7 @@ struct SequenceUmpire: Sendable {
             arcs.insert(a, at: arcs.firstIndex { $0.start > a.start } ?? arcs.endIndex)
             isDirty = true
         }
-        guard isDirty || open != nil && time - lastAnalysis > 0.2 else { return Update() }
+        guard isDirty || time - lastAnalysis > 0.2 && (open != nil || arcs.contains { $0.landingTime > lastAnalysis - 0.4 }) else { return Update() }
         isDirty = false
         lastAnalysis = time
         let keep = min(open?.time ?? .infinity, time) - 15
@@ -84,7 +94,7 @@ struct SequenceUmpire: Sendable {
         var working = arcs
         reader.fitter.markBounces(&working)
         var serves = reader.serves(in: working).filter { $0.time > max(lastServeTime + 1.2, ignoreBefore) }
-        guard !serves.isEmpty else { open = nil; openShots = []; return Update() }
+        guard !serves.isEmpty else { open = nil; openShots = []; calls = []; judgeLoose(working, now: now); return Update() }
 
         // 發球用擊球點的先驗重新擬合，再重找彈地。
         for i in serves.indices {
@@ -97,16 +107,19 @@ struct SequenceUmpire: Sendable {
         for i in serves.indices { serves[i].arc = serves[i].arc.map { a in working.first { $0.id == a.id } ?? a } }
 
         var out = Update()
+        calls = []
         for (i, s) in serves.enumerated() {
             let next = i + 1 < serves.count ? serves[i + 1].time - 1.5 : .infinity
             let shots = reader.shots(of: s, in: working, until: next)
             let quiet = reader.quietTime(shots, s)
+            let wait = Self.patience(reader.calls(shots, serve: s, now: .infinity).last)
             // 對手的球還在飛時先別下結論。
             let flying = tracker.tracks.contains { t in
-                tracker.length(t) >= 8 && t.samples[0].time < quiet + 1.8 && t.samples[0].time > s.time + 0.3 && now < quiet + Self.silence + 1.5
+                tracker.length(t) >= 8 && t.samples[0].time < quiet + 1.8 && t.samples[0].time > s.time + 0.3 && now < quiet + 3.8
             }
-            if isFinal || next < .infinity || now > quiet + Self.silence && !flying {
-                let ball = Ball(serve: s, reading: reader.read(shots, serve: s))
+            if isFinal || next < .infinity || now > quiet + wait && !flying {
+                let ball = Ball(serve: s, reading: reader.read(shots, serve: s), calls: reader.calls(shots, serve: s, now: .infinity))
+                closedAt = max(quiet, s.time)
                 decoder.add(.init(id: s.id, side: s.side, deuce: reader.deuceEvidence(s), isTossOnly: s.arc == nil, reading: ball.reading),
                             replaysLets: decoder.best.match.rules.replaysLets)
                 lastServeTime = s.time
@@ -118,11 +131,19 @@ struct SequenceUmpire: Sendable {
                 if open?.id != s.id { out.started = s }
                 open = s
                 openShots = shots
+                calls = reader.calls(shots, serve: s, now: now)
+                looseCalls = []
                 return out
             }
         }
         open = nil
         openShots = []
+        judgeLoose(working, now: now)
         return out
+    }
+
+    /// 不在來回中的擊球也判定，讓使用者知道系統有看到球；拋球之後的球要等發球分析完，不在這裡處理。
+    private mutating func judgeLoose(_ arcs: [FlightArc], now: Double) {
+        looseCalls = arcs.filter { $0.start > max(closedAt, ignoreBefore) }.compactMap { reader.looseCall($0, now: now) }
     }
 }
