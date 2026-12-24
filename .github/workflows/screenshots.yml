@@ -2,8 +2,6 @@ name: screenshots
 
 on:
   workflow_dispatch:
-  push:
-    branches: ['claude/screenshots']
 
 permissions:
   contents: read
@@ -15,10 +13,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - run: SCREENS="live out pending" Demo/screenshots.sh docs/images
-      - name: 取回
-        run: |
-          for f in live out pending; do echo "FILE $f"; base64 -b 4000 -i docs/images/$f.jpg | sed "s/^/B64 /"; done
+      - run: Demo/screenshots.sh docs/images
       - name: 當機紀錄
         if: always()
         run: |
