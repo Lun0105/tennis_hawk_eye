@@ -190,6 +190,27 @@ final class SequenceTests: XCTestCase {
         }
     }
 
+    /// 打完致勝的一球後，最後一發的判定仍要顯示，之後才消失。
+    func testLastServeOfTheMatchIsShown() throws {
+        var finished = 0
+        for seed in 1...8 as ClosedRange<UInt64> {
+            let b = try Bench(seed: seed, points: 2)
+            var afterWin = Set<String>()
+            while b.truth.state.winner == nil {
+                b.play(b.truth.servingTeam == .a ? .server : .receiver) { s in
+                    if s.match.state.winner != nil, let v = s.serve { afterWin.insert(Phrases.stage(v)) }
+                }
+            }
+            // 致勝分沒有下一次發球可以佐證，可能判錯而沒有結束比賽；這裡只檢查有結束的。
+            guard b.session.match.state.winner != nil else { continue }
+            finished += 1
+            XCTAssertTrue(afterWin.contains { $0.contains("界內") }, "\(afterWin)")
+            XCTAssertFalse(afterWin.contains("等待發球"))
+            XCTAssertNil(b.session.snapshot.serve)
+        }
+        XCTAssertGreaterThanOrEqual(finished, 3)
+    }
+
     /// 先發球員選錯時要自動更正，結果和一開始就選對相同。
     func testWrongFirstServerIsCorrected() throws {
         let right = try Bench(seed: 7), wrong = try Bench(seed: 7, wrongServer: true)

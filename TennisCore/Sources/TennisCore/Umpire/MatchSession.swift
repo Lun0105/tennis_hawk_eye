@@ -35,7 +35,7 @@ public struct SessionSnapshot: Sendable {
     public var lastCall: LineCall?
     /// 最近幾拍的判定，舊的在前。
     public var calls: [BallCall] = []
-    /// 目前這次發球的狀況；比賽結束後為 nil。
+    /// 目前這次發球的狀況；比賽結束、最後一發也顯示完後為 nil。
     public var serve: ServeStatus?
     /// 每秒實際處理的影格數；太低時會漏看球。
     public var framesPerSecond = 0.0
@@ -319,22 +319,23 @@ public final class MatchSession {
 
     /// 依目前進度整理發球狀況。上一發的結果在判決後停留 3 秒，再換成等待下一發。
     private func serveStatus(_ calls: [BallCall]) -> ServeStatus? {
-        guard match.state.winner == nil else { return nil }
         func status(_ s: CourtSide, _ attempt: Int, _ stage: ServeStatus.Stage) -> ServeStatus { .init(name: serverName(s), attempt: attempt, stage: stage) }
         func called(_ c: BallCall) -> ServeStatus { status(c.hitter, c.attempt ?? 1, .called(c)) }
         let server = side(of: match.servingTeam)
+        // 比賽結束後不再等下一發，但最後一發的判定仍要顯示。
+        let waiting = match.state.winner == nil ? status(server, match.state.faults + 1, .waiting) : nil
         if let sequence {
             if let o = sequence.open {
                 if let c = calls.last(where: { $0.isServe && $0.id == o.id }) { return called(c) }
                 return status(o.side, attemptNow(by: o.side), .inFlight)
             }
             if now - settledAt < 3, let c = calls.last(where: { $0.isServe && $0.counts }) { return called(c) }
-            return status(server, match.state.faults + 1, .waiting)
+            return waiting
         }
         switch referee.phase {
         case .awaitingServe:
             if now - settledAt < 3, let servedCall { return called(servedCall) }
-            return status(server, match.state.faults + 1, .waiting)
+            return waiting
         case .serveInFlight:
             return status(server, match.state.faults + 1, .inFlight)
         case .rally, .pending:

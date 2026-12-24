@@ -299,6 +299,9 @@ final class RealFootage: XCTestCase {
             }
             let right = last.filter { ($0.value.kind == .good) == (game.serves[$0.key].o != "x") }.count
             let delay = called.values.sorted()
+            for k in game.serves.indices where called[k] == nil {
+                print("ROW 未顯示 \(game.name) 第 \(k + 1) 次 \(game.serves[k].t) 秒，答案 \(game.serves[k].o)，下一次 \(k + 1 < game.serves.count ? String(game.serves[k + 1].t) : "無")，發球中 \(flight[k].map { String(format: "%.1f", $0) } ?? "無")")
+            }
             print("ROW 發球狀況 \(game.name) 共 \(game.serves.count)，顯示判定 \(called.count)，中位 \(String(format: "%.1f", delay[delay.count / 2])) 秒，判對 \(right)")
         }
     }
