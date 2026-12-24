@@ -85,6 +85,7 @@ struct TrackingOverlay: View {
                 ctx.fillRegion(snapshot.serviceBox, camera, map, color: Theme.ball.opacity(0.16))
             }
             drawPlayers(ctx, map)
+            drawPose(ctx, map)
             for c in snapshot.calls.suffix(4) { drawCall(ctx, map, c, latest: c.id == snapshot.calls.last?.id) }
             drawBall(ctx, map)
         }
@@ -102,6 +103,18 @@ struct TrackingOverlay: View {
             let team = p.side == .near ? snapshot.match.state.nearTeam : snapshot.match.state.nearTeam.other
             let label = Phrases.name(of: team, in: snapshot.match) + (isHitter ? " · 擊球" : "")
             ctx.drawTag(label, at: CGPoint(x: rect.midX, y: rect.minY - 10), color: isHitter ? Theme.ball : .white.opacity(0.85))
+        }
+    }
+
+    /// 近端球員的手臂；看得到線條就表示發球動作正在偵測中。
+    private func drawPose(_ ctx: GraphicsContext, _ map: ImageMapping) {
+        guard let pose = snapshot.pose else { return }
+        for arm in [pose.left, pose.right] {
+            let points = [pose.shoulder, arm.elbow, arm.wrist].compactMap { $0 }.map(map.view)
+            guard points.count > 1 else { continue }
+            var path = Path()
+            path.addLines(points)
+            ctx.stroke(path, with: .color(.cyan.opacity(0.85)), style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
         }
     }
 

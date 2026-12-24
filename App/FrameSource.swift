@@ -106,8 +106,9 @@ final class CameraSource: NSObject, FrameSource, AVCaptureVideoDataOutputSampleB
         let duration = CMTime(value: 1, timescale: CMTimeScale(choice.fps))
         device.activeVideoMinFrameDuration = duration
         device.activeVideoMaxFrameDuration = duration
-        // 限制曝光時間以減少球的拖影；光線不足時改由 ISO 補償。
-        let limit = CMTime(value: 1, timescale: 500)
+        // 上限只在光線不足時才會用到，白天的曝光本來就更短。原本限制在 1/500 秒，夜間球場會太暗、雜訊太多而看不到球；
+        // 1/120 秒也剛好是 60Hz 燈光閃爍的一個週期，畫面不會忽明忽暗。
+        let limit = CMTime(value: 1, timescale: 120)
         if limit > choice.format.minExposureDuration, limit < choice.format.maxExposureDuration {
             device.activeMaxExposureDuration = limit
         }

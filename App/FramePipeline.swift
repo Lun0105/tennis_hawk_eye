@@ -29,7 +29,10 @@ final class FramePipeline: @unchecked Sendable {
     private var session: MatchSession?
     private var stillRequest: ((StillFrame?) -> Void)?
     private var latest: VideoFrame?
+    private let poseQueue = DispatchQueue(label: "pose", qos: .userInitiated)
     private var visionBusy = false
+    private var poseBusy = false
+    private var lastPose = 0.0
     private var searchesFar = false
     private var lastVision = 0.0
     private var lastPublish = 0.0
@@ -119,6 +122,7 @@ final class FramePipeline: @unchecked Sendable {
             recorder?.append(frame.sampleBuffer, holdFrom: session.log.holdStart)
             forwardClipRequests(session)
             runVisionIfNeeded(frame, camera: session.camera)
+            runPoseIfNeeded(frame, session)
             publish(events: events, force: !events.isEmpty, time: frame.time)
         }
     }
@@ -192,6 +196,54 @@ final class FramePipeline: @unchecked Sendable {
                 if let moved { self.recordDrift(moved) }
             }
         }
+    }
+
+    /// 近端球員的姿勢，用來認出拋球與揮拍。發球動作很快，每秒至少要看約 15 次；低於 10 次就會漏。
+    private func runPoseIfNeeded(_ frame: VideoFrame, _ session: MatchSession) {
+        guard !poseBusy, frame.time - lastPose > 0.06, let player = session.poseSubject else { return }
+        poseBusy = true
+        lastPose = frame.time
+        let pixels = frame.pixelBuffer, time = frame.time
+        poseQueue.async {
+            let pose = Self.detectPose(pixels, box: player.box, time: time)
+            self.queue.async {
+                self.poseBusy = false
+                if let pose { self.session?.updatePose(pose, of: player) }
+            }
+        }
+    }
+
+    private static func detectPose(_ pb: CVPixelBuffer, box b: ImageRect, time: Double) -> BodyPose? {
+        let full = CIImage(cvPixelBuffer: pb)
+        let height = full.extent.height
+        // 往上多留一些，高舉的手與球拍才不會被切掉。
+        let size = CGFloat(1.9 * b.height), left = CGFloat((b.minX + b.maxX) / 2) - size / 2
+        let bottom = height - CGFloat(b.maxY + 0.15 * b.height)
+        let r = CGRect(x: left, y: bottom, width: size, height: size).integral.intersection(full.extent)
+        guard !r.isNull, r.width > 64, r.height > 64 else { return nil }
+        let request = VNDetectHumanBodyPoseRequest()
+        let crop = full.cropped(to: r).transformed(by: CGAffineTransform(translationX: -r.minX, y: -r.minY))
+        try? VNImageRequestHandler(ciImage: crop, options: [:]).perform([request])
+
+        let center = Vec2((b.minX + b.maxX) / 2, b.minY + 0.25 * b.height)
+        let found = (request.results ?? []).compactMap { o -> BodyPose? in
+            guard let points = try? o.recognizedPoints(.all) else { return nil }
+            func at(_ n: VNHumanBodyPoseObservation.JointName, _ confidence: Float) -> Vec2? {
+                guard let p = points[n], p.confidence > confidence else { return nil }
+                return Vec2(r.minX + p.location.x * r.width, height - (r.minY + p.location.y * r.height))
+            }
+            func middle(_ a: Vec2?, _ b: Vec2?) -> Vec2? {
+                guard let a, let b else { return a ?? b }
+                return (a + b) * 0.5
+            }
+            guard let shoulder = middle(at(.leftShoulder, 0.2), at(.rightShoulder, 0.2)) ?? at(.neck, 0.2) else { return nil }
+            return BodyPose(time: time, shoulder: shoulder, hip: middle(at(.leftHip, 0.2), at(.rightHip, 0.2)) ?? at(.root, 0.2),
+                            left: .init(elbow: at(.leftElbow, 0.2), wrist: at(.leftWrist, 0.2)),
+                            right: .init(elbow: at(.rightElbow, 0.2), wrist: at(.rightWrist, 0.2)))
+        }
+        // 畫面裡可能還有別人，取最靠近目標球員的；離太遠就不是同一人。
+        return found.min { ($0.shoulder - center).length < ($1.shoulder - center).length }
+            .flatMap { ($0.shoulder - center).length < 0.5 * b.height ? $0 : nil }
     }
 
     /// 遠端球員在整張畫面中太小，因此與近端分開、輪流偵測。

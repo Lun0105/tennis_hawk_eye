@@ -22,6 +22,10 @@ struct SequenceUmpire: Sendable {
     private(set) var decoder: ScoreDecoder
     private(set) var tracker: ArcTracker
     private(set) var arcs: [FlightArc] = []
+    /// 最近結束的軌跡，包含太短或不像完整飛行而未列入 arcs 的，用來找彈起的球。
+    private var recentTracks: [ArcTracker.Track] = []
+    private var motionDetector = ServeMotionDetector()
+    private var motions: [ServeMotion] = []
     /// 正在進行的發球。
     private(set) var open: ServeSighting?
     private var openShots: [Shot] = []
@@ -69,8 +73,17 @@ struct SequenceUmpire: Sendable {
         openShots = []
     }
 
+    /// 近端球員的姿勢；認出發球動作後，下一格就會納入判斷。
+    mutating func observe(_ pose: BodyPose, height: Double, position: Vec2) {
+        guard let m = motionDetector.process(pose, height: height, position: position) else { return }
+        motions.append(m)
+        isDirty = true
+    }
+
     mutating func process(time: Double, candidates: [BallCandidate]) -> Update {
         let u = tracker.process(time: time, candidates: candidates)
+        recentTracks.removeAll { t in u.replaced.contains(t.id) || time - t.samples.last!.time > 8 }
+        recentTracks += u.finished
         if !u.replaced.isEmpty { arcs.removeAll { u.replaced.contains($0.id) }; isDirty = true }
         for t in u.finished {
             guard var a = reader.fitter.fit(t.samples, n: tracker.length(t)) else { continue }
@@ -84,6 +97,7 @@ struct SequenceUmpire: Sendable {
         lastAnalysis = time
         let keep = min(open?.time ?? .infinity, time) - 15
         arcs.removeAll { $0.end < keep }
+        motions.removeAll { $0.time < keep }
         return analyze(now: time, isFinal: false)
     }
 
@@ -93,7 +107,7 @@ struct SequenceUmpire: Sendable {
     private mutating func analyze(now: Double, isFinal: Bool) -> Update {
         var working = arcs
         reader.fitter.markBounces(&working)
-        var serves = reader.serves(in: working).filter { $0.time > max(lastServeTime + 1.2, ignoreBefore) }
+        var serves = reader.serves(in: working, motions: motions).filter { $0.time > max(lastServeTime + 1.2, ignoreBefore) }
         guard !serves.isEmpty else { open = nil; openShots = []; calls = []; judgeLoose(working, now: now); return Update() }
 
         // 發球用擊球點的先驗重新擬合，再重找彈地。
@@ -108,9 +122,11 @@ struct SequenceUmpire: Sendable {
 
         var out = Update()
         calls = []
-        for (i, s) in serves.enumerated() {
+        for (i, sighting) in serves.enumerated() {
+            var s = sighting
             let next = i + 1 < serves.count ? serves[i + 1].time - 1.5 : .infinity
             let shots = reader.shots(of: s, in: working, until: next)
+            if !shots[0].isHidden { s.rebound = rebound(of: reader.primary(shots[0]), now: now) }
             let quiet = reader.quietTime(shots, s)
             let wait = Self.patience(reader.calls(shots, serve: s, now: .infinity).last)
             // 對手的球還在飛時先別下結論。
@@ -128,7 +144,9 @@ struct SequenceUmpire: Sendable {
                 if open?.id == s.id { open = nil }
                 openShots = []
             } else {
-                if open?.id != s.id { out.started = s }
+                // 同一次發球可能先由動作、後由拋球認出，識別碼會換，不要重複開始。
+                let isSame = open.map { $0.id == s.id || $0.side == s.side && abs($0.time - s.time) < 1.2 } ?? false
+                if !isSame { out.started = s }
                 open = s
                 openShots = shots
                 calls = reader.calls(shots, serve: s, now: now)
@@ -140,6 +158,13 @@ struct SequenceUmpire: Sendable {
         openShots = []
         judgeLoose(working, now: now)
         return out
+    }
+
+    /// 發球落地後有沒有看到它彈起。看到就立刻採用；沒看到則要等到該出現的時間過了才算。
+    private func rebound(of a: FlightArc, now: Double) -> Bool? {
+        guard !a.bounceSeen else { return nil }
+        if reader.fitter.sawRebound(of: a, in: recentTracks + tracker.tracks, length: tracker.length) { return true }
+        return now > a.landingTime + 0.75 ? false : nil
     }
 
     /// 不在來回中的擊球也判定，讓使用者知道系統有看到球；拋球之後的球要等發球分析完，不在這裡處理。

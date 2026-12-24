@@ -30,6 +30,8 @@ public struct SessionSnapshot: Sendable {
     public var ball: BallObservation?
     public var trail: [BallObservation] = []
     public var players: [TrackedPlayer] = []
+    /// 近端球員最近的姿勢，用來認出發球動作。
+    public var pose: BodyPose?
     /// 目前（或最近一次）擊球的球員。
     public var hitterID: Int?
     public var lastCall: LineCall?
@@ -57,6 +59,7 @@ public final class MatchSession {
     private var tracker: BallTracker
     private var analyzer: FlightAnalyzer
     private var playerTracker: PlayerTracker
+    private var pose: BodyPose?
     private var referee: Referee
     public private(set) var match: MatchEngine
     public private(set) var log: RallyLog
@@ -123,6 +126,18 @@ public final class MatchSession {
 
     public func updatePlayers(time: Double, boxes: [ImageRect]) {
         playerTracker.process(time: time, boxes: boxes, camera: camera)
+    }
+
+    /// 需要偵測姿勢的球員：近端最靠後的一位，也就是可能的發球者。不需要時為 nil。
+    public var poseSubject: TrackedPlayer? {
+        guard sequence != nil, match.state.winner == nil else { return nil }
+        return playerTracker.players.filter { $0.side == .near && $0.courtPosition.y < 4 - Court.halfLength && now - $0.lastSeen < 1 }
+            .min { $0.courtPosition.y < $1.courtPosition.y }
+    }
+
+    public func updatePose(_ p: BodyPose, of player: TrackedPlayer) {
+        pose = p
+        sequence?.observe(p, height: player.box.height, position: player.courtPosition)
     }
 
     public func process(time: Double, candidates: [BallCandidate]) -> [SessionEvent] {
@@ -595,6 +610,7 @@ public final class MatchSession {
             s.trail = tracker.path.filter { now - $0.time < 0.6 }
         }
         s.players = playerTracker.players
+        s.pose = pose.flatMap { now - $0.time < 0.3 ? $0 : nil }
         s.hitterID = hitterID
         s.lastCall = lastCall
         s.disagreesWithRules = sequence?.decoder.disagreesWithRules ?? false

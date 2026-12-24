@@ -190,6 +190,42 @@ struct FlightFitter: Sendable {
         }
     }
 
+    /// 落地後有沒有看到球照物理規則彈起。球在淺色地面前常會消失，落地那一刻看不到，
+    /// 但彈起後回到深色背景就又看得見；把前後兩段連起來，便知道球確實過網落地，而不是掛網。
+    /// 只比對形狀與大致位置：低機位時落點的深度誤差很大，不能要求位置完全吻合。
+    func sawRebound(of a: FlightArc, in tracks: [ArcTracker.Track], length: (ArcTracker.Track) -> Double) -> Bool {
+        var p = a.p1, v = a.v1, t = a.end
+        while p.z > Court.ballRadius, t < a.end + 3 { Self.step(&p, &v, 1.0 / 120); t += 1.0 / 120 }
+        guard v.z < 0 else { return false }
+        // 往遠端的球彈起後又小又慢，容易和雜訊混淆，要求較嚴。
+        let limit = a.v0.y > 0 ? 2.0 : 4.0
+        for track in tracks where track.id != a.id {
+            guard let first = track.samples.first, first.time > t - 0.12, first.time < t + 0.55, first.time >= a.end - 0.04,
+                  length(track) >= 5.9 else { continue }
+            let head = track.samples.prefix { $0.time < first.time + 0.32 }
+            guard head.count >= 4, track.samples.reduce(0, { $0 + $1.score }) > 0.4 * Double(track.samples.count) else { continue }
+            let xs = head.map(\.position.x), ys = head.map(\.position.y)
+            guard xs.max()! - xs.min()! + ys.max()! - ys.min()! >= 8 * scale, slope(head) < -30 * scale else { continue }
+            let ts = head.map { max($0.time - t, 0) }
+            for bounce in [0.55, 0.7, 0.85] {
+                for slide in [0.45, 0.6, 0.75, 0.9] {
+                    let (path, _) = fly(Vec3(p.x, p.y, Court.ballRadius), Vec3(v.x * slide, v.y * slide, -v.z * bounce), ts)
+                    let d = zip(head, path).compactMap { s, q in camera.project(q).map { s.position - $0 } }
+                    guard d.count == head.count else { continue }
+                    let shift = Vec2(Self.median(d.map(\.x)), Self.median(d.map(\.y)))
+                    let shape = Self.median(d.map { ($0 - shift).length })
+                    if shape / (3 * scale) + shift.length / (30 * scale) < limit { return true }
+                }
+            }
+        }
+        return false
+    }
+
+    private static func median(_ v: [Double]) -> Double {
+        let s = v.sorted(), n = s.count
+        return n % 2 == 1 ? s[n / 2] : (s[n / 2 - 1] + s[n / 2]) / 2
+    }
+
     private func lastPoint(_ a: FlightArc) -> Vec2 { a.samples.last!.position }
     private func firstPoint(_ a: FlightArc) -> Vec2 { (a.samples.first { $0.time >= a.start - 1e-6 } ?? a.samples[0]).position }
     /// 影像垂直速度（像素／秒，向下為正）。

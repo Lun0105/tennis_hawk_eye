@@ -1,8 +1,8 @@
 import Foundation
 
-/// 由拋球認出的一次發球。只有拋球才能開始一分，因此撿球、傳球不會被當成比賽。
+/// 由拋球或發球動作認出的一次發球。只有發球才能開始一分，因此撿球、傳球不會被當成比賽。
 struct ServeSighting: Sendable {
-    /// 拋球（或備援時的發球）弧線的識別碼，在重新分析時保持不變。
+    /// 拋球（或備援時的發球）弧線或發球動作的識別碼，在重新分析時保持不變。
     var id: Int
     var time: Double
     var side: CourtSide
@@ -11,6 +11,8 @@ struct ServeSighting: Sendable {
     /// 發出去的球；被球員擋住而沒看到時為 nil。
     var arc: FlightArc?
     var quality: Double
+    /// 落地後有沒有看到球彈起；還來不及判斷時為 nil。
+    var rebound: Bool?
 }
 
 struct Shot: Sendable {
@@ -115,8 +117,8 @@ struct PointReader: Sendable {
 
     // MARK: 發球
 
-    /// 依序找出每一次拋球，以及緊接著發出去的球。
-    func serves(in arcs: [FlightArc]) -> [ServeSighting] {
+    /// 依序找出每一次拋球，以及緊接著發出去的球。motions 是由近端球員的動作認出的發球。
+    func serves(in arcs: [FlightArc], motions: [ServeMotion] = []) -> [ServeSighting] {
         var found: [ServeSighting] = []
         for r in arcs {
             if isFarToss(r) {
@@ -137,6 +139,13 @@ struct PointReader: Sendable {
             }
         }
         found += tossLeavesFrame ? servesWithoutToss(arcs) : coveredServes(arcs)
+        // 沒看到拋球，但球員做了發球動作：一樣算發球。
+        for m in motions where !found.contains(where: { $0.side == .near && $0.time - m.time > -0.8 && $0.time - m.time < 1.5 }) {
+            let next = arcs.filter { a in
+                a.firstTime - m.time > -0.25 && a.firstTime - m.time < 0.6 && a.v0.y > 9 && a.n >= 6 && a.samples[0].position.y < contactRow
+            }.max { $0.n < $1.n }
+            found.append(.init(id: m.id, time: next?.start ?? m.time + 0.4, side: .near, x: m.x, arc: next, quality: next == nil ? 0.5 : 0.8))
+        }
 
         var out: [ServeSighting] = []
         for s in found.sorted(by: { $0.time < $1.time }) {
@@ -175,7 +184,7 @@ struct PointReader: Sendable {
     // MARK: 逐拍還原
 
     /// 一拍可能被拆成好幾段（過網、彈地後），取證據最充分、最能代表擊出方向的一段。
-    private func primary(_ s: Shot) -> FlightArc {
+    func primary(_ s: Shot) -> FlightArc {
         let early = s.arcs.filter { $0.start < s.arcs[0].start + 1 }
         func quality(_ a: FlightArc) -> Double { min(a.n, 20) * a.score / (1 + a.depthSigma) }
         let top = early.map(quality).max()!
@@ -242,7 +251,7 @@ struct PointReader: Sendable {
 
     private static func normal(_ z: Double) -> Double { 0.5 * erfc(-z / 2.0.squareRoot()) }
 
-    private func assess(_ s: Shot, isServe: Bool, deuce: Double = 0) -> Assessment {
+    private func assess(_ s: Shot, isServe: Bool, deuce: Double = 0, rebound: Bool? = nil) -> Assessment {
         let a = primary(s), h = -s.by.sign, y = a.landing.y * h, reached = a.p1.y * h
         // 過網前後又看到同一方向的球，表示確實過網了。
         let continued = s.arcs.contains { $0.start > a.start + 0.05 && $0.start < a.landingTime + 0.35 && $0.p0.y * h > -1.5 && $0.p1.y * h > 0.8 }
@@ -268,6 +277,17 @@ struct PointReader: Sendable {
         var inside = Self.normal((length - y) / sigma.y) * Self.normal((half - abs(a.landing.x)) / sigma.x)
         // 發球必須落在斜對角的發球區；拋球位置只是推測左右區，所以不完全採信。
         if isServe, abs(deuce) > 2 { inside *= 0.1 + 0.9 * Self.normal((deuce > 0 ? -1 : 1) * a.landing.x * h / sigma.x) }
+        // 發球過網落地後，多半看得到它彈起；掛網的球則很少有吻合的軌跡。比例取自 8 局實拍的 122 次發球。
+        // 只用在發球：來回球的彈起常和下一拍混在一起，加進來反而變差。
+        if isServe, !a.bounceSeen, let rebound {
+            let (landed, netted) = far ? (0.43, 0.07) : (0.79, 0.15)
+            let n = min(max(net, 0.02), 0.97), i = min(max(inside, 0.02), 0.98)
+            let good = (1 - n) * i * (rebound ? landed : 1 - landed)
+            let long = (1 - n) * (1 - i) * (rebound ? 0.7 * landed : 1 - 0.7 * landed)
+            let stopped = n * (rebound ? netted : 1 - netted)
+            net = stopped / (good + long + stopped)
+            inside = good / (good + long)
+        }
         let region = CourtRegion(minX: -half, maxX: half, minY: h > 0 ? 0 : -length, maxY: h > 0 ? length : 0)
         return Assessment(net: net, inside: inside, call: judge.judge(a.landing.horizontal, sigma: sigma, time: a.landingTime, region: region),
                           netHeight: a.netHeight)
@@ -281,7 +301,7 @@ struct PointReader: Sendable {
         for (i, shot) in shots.enumerated() where !shot.isHidden {
             let returned = i + 1 < shots.count
             if let c = call(shot, id: i == 0 ? s.id : shot.arcs[0].id, isServe: i == 0, deuce: i == 0 ? deuceEvidence(s) : 0,
-                            returned: returned, now: now, counts: true) { out.append(c) }
+                            rebound: i == 0 ? s.rebound : nil, returned: returned, now: now, counts: true) { out.append(c) }
         }
         // 只看到拋球，但來回已經打起來：這一發應該是界內。
         if shots.count > 1, !out.contains(where: \.isServe) {
@@ -294,13 +314,13 @@ struct PointReader: Sendable {
     func looseCall(_ a: FlightArc, now: Double) -> BallCall? {
         guard a.speed > max(9, 2.2 * a.depthSigma), a.n >= 8, a.score > 0.6, a.depthSigma < 3,
               isFromBackcourt(a, a.hitter, 3) || a.speed > 14 else { return nil }
-        return call(Shot(by: a.hitter, time: a.start, arcs: [a]), id: a.id, isServe: false, deuce: 0, returned: false, now: now, counts: false)
+        return call(Shot(by: a.hitter, time: a.start, arcs: [a]), id: a.id, isServe: false, deuce: 0, rebound: nil, returned: false, now: now, counts: false)
     }
 
-    private func call(_ shot: Shot, id: Int, isServe: Bool, deuce: Double, returned: Bool, now: Double, counts: Bool) -> BallCall? {
+    private func call(_ shot: Shot, id: Int, isServe: Bool, deuce: Double, rebound: Bool?, returned: Bool, now: Double, counts: Bool) -> BallCall? {
         let a = primary(shot)
         guard returned || a.bounceSeen || now > a.landingTime + 0.15 else { return nil }
-        let e = assess(shot, isServe: isServe, deuce: deuce)
+        let e = assess(shot, isServe: isServe, deuce: deuce, rebound: rebound)
         var p = [(1 - e.net) * e.inside, (1 - e.net) * (1 - e.inside), e.net]
         if returned {
             // 對手打回來了，多半是好球；發球失誤後順手打回來的情形較常見。
@@ -315,7 +335,7 @@ struct PointReader: Sendable {
     }
 
     func read(_ shots: [Shot], serve sighting: ServeSighting) -> RallyReading {
-        let serve = shots[0].isHidden ? nil : assess(shots[0], isServe: true, deuce: deuceEvidence(sighting))
+        let serve = shots[0].isHidden ? nil : assess(shots[0], isServe: true, deuce: deuceEvidence(sighting), rebound: sighting.rebound)
         var good = serve.map { (1 - $0.net) * $0.inside } ?? 0.7 * 0.7
         var r = RallyReading(shots: shots)
         r.serve = serve.map { ($0.net, $0.call) }
