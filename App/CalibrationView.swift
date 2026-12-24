@@ -8,6 +8,9 @@ struct CalibrationView: View {
     @State private var active: CourtLandmark?
     @State private var dragStart: Vec2?
     @State private var isSnapping = false
+    @State private var notice: String?
+    /// 預設收合，免得面板蓋住近端的圓點；記住使用者上次的選擇。
+    @AppStorage("calibrationPanelExpanded") private var isExpanded = false
 
     private var imageSize: CGSize { CGSize(width: model.still.width, height: model.still.height) }
 
@@ -38,6 +41,7 @@ struct CalibrationView: View {
         .background(.black)
         .ignoresSafeArea()
         .overlay(alignment: .bottom) { panel }
+        .onAppear { notice = model.message }
         .task(id: active) {
             // 拖曳期間讓放大鏡跟著鏡頭更新。
             while active != nil, !Task.isCancelled {
@@ -52,6 +56,7 @@ struct CalibrationView: View {
         Task {
             await live.refresh(model)
             model.snap()
+            notice = model.message
             isSnapping = false
         }
     }
@@ -80,21 +85,33 @@ struct CalibrationView: View {
         .accessibilityLabel(m.title)
     }
 
+    private var warnings: [String] {
+        model.warnings + (live.lowFrameRate ? ["影像低於 60fps，快速球的落點誤差會明顯變大。"] : [])
+    }
+
+    /// 收合時只剩一條窄列，讓出球場與圓點；展開才顯示完整的提醒。
     private var panel: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(model.warnings, id: \.self) { w in
-                Label(w, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.unsure)
-            }
-            if live.lowFrameRate {
-                Label("影像低於 60fps，快速球的落點誤差會明顯變大。", systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.unsure)
+            if isExpanded {
+                ForEach(warnings, id: \.self) { w in
+                    Label(w, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.unsure)
+                }
+                Text(model.message).font(.subheadline.weight(.medium))
             }
             HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(active?.title ?? model.message).font(.subheadline.weight(.medium))
-                    if let s = model.farLineSigma {
-                        Text("遠端底線校正誤差約 ±\(s) 公分").font(.caption).foregroundStyle(.secondary)
+                Button { withAnimation(.snappy) { isExpanded.toggle() } } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.up")
+                        if !isExpanded, !warnings.isEmpty {
+                            Label("\(warnings.count)", systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.unsure)
+                        }
                     }
+                    .frame(minWidth: 32, minHeight: 32)
+                    .contentShape(.rect)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isExpanded ? "收合說明" : "展開說明，\(warnings.count) 則提醒")
+                Text(summary).lineLimit(1).minimumScaleFactor(0.7)
                 Spacer(minLength: 8)
                 Button("取消") { app.endMatch() }
                 Menu("加點") {
@@ -113,12 +130,39 @@ struct CalibrationView: View {
             }
             .buttonStyle(.bordered)
         }
-        .font(.footnote)
-        .padding(12)
-        .background(.regularMaterial, in: .rect(cornerRadius: 14))
+        .font(.footnote.weight(.medium))
+        .foregroundStyle(.white)
+        .shadow(color: .black.opacity(0.8), radius: 2)
+        .padding(.horizontal, 12)
+        .padding(.vertical, isExpanded ? 12 : 6)
+        .background(.black.opacity(0.35), in: .rect(cornerRadius: 14))
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
-        .opacity(active == nil ? 1 : 0.35)
+        // 拖曳時讓開，免得擋住要對準的線角。
+        .opacity(active == nil ? 1 : 0.15)
+        .allowsHitTesting(active == nil)
+        // 貼線成功或失敗的說明很重要，收合時也要看得到。
+        .overlay(alignment: .top) {
+            if !isExpanded, let notice {
+                Text(notice)
+                    .font(.footnote.weight(.semibold)).foregroundStyle(.white)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(.black.opacity(0.55), in: .capsule)
+                    .offset(y: -36)
+                    .allowsHitTesting(false)
+            }
+        }
+        .task(id: notice) {
+            guard notice != nil else { return }
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { notice = nil }
+        }
+    }
+
+    private var summary: String {
+        if let active { return active.title }
+        guard let s = model.farLineSigma else { return model.message }
+        return "\(model.isSnapped ? "已貼線" : "尚未貼線") · 遠端誤差約 ±\(s) 公分"
     }
 }
 

@@ -160,7 +160,7 @@ struct RallySimulator {
 
     /// 執行整段，回傳所有事件。直接輸入帶雜訊的候選點（不經過像素偵測）。
     func run(_ session: MatchSession, _ cam: SimCamera, noise: Double = 0.7, miss: Double = 0.05, clutter: Int = 4,
-             tail: Double = 6, offset: Double = 0, rng: inout SeededRandom) -> [SessionEvent] {
+             tail: Double = 6, offset: Double = 0, watch: ((SessionSnapshot) -> Void)? = nil, rng: inout SeededRandom) -> [SessionEvent] {
         var out: [SessionEvent] = []
         var t = 0.0, n = 0
         let s = cam.width / 1920
@@ -193,6 +193,7 @@ struct RallySimulator {
                                        area: 8, score: .random(in: 0.1...0.5, using: &rng)))
             }
             out += session.process(time: t + offset, candidates: c.shuffled(using: &rng))
+            if let watch { watch(session.snapshot) }
             if let log = session.debugLog, let p = position(at: t) {
                 let q = cam.project(p), tr = session.debugTracker
                 let e = tr.current.map { $0.time == t + offset ? String(format: "%.0f", ($0.position - q).length) : "-" } ?? "none"

@@ -40,8 +40,13 @@ public enum Phrases {
         }
     }
 
-    /// 單一拍的判定，例如「發球失誤 · 掛網」「界外約 40 公分」。
+    /// 單一拍的判定，例如「第一發 失誤 · 掛網」「界外約 40 公分（推測）」。
     public static func ballCall(_ c: BallCall) -> String {
+        c.isServe ? "\(c.attempt.map(ordinal) ?? "發球") \(verdict(c))" : verdict(c)
+    }
+
+    /// 只有結果，不含第幾發。
+    static func verdict(_ c: BallCall) -> String {
         var s: String
         switch c.kind {
         case .good: s = "界內"
@@ -53,8 +58,19 @@ public enum Phrases {
                 s += l.margin <= -1 ? String(format: "約 %.1f 公尺", -l.margin) : "約 \(max(Int((-l.margin * 10).rounded()) * 10, 10)) 公分"
             }
         }
-        if c.isServe { s = c.kind == .out || c.kind == .net ? "發球失誤 · \(s)" : "發球\(s)" }
-        return (c.isGuess ? "推測 · " : "") + s
+        if c.isServe, c.kind == .out || c.kind == .net { s = "失誤 · \(s)" }
+        return s + (c.isGuess ? "（推測）" : "")
+    }
+
+    /// 誰的第幾發，例如「小明 第一發」。
+    public static func server(_ s: ServeStatus) -> String { "\(s.name) \(ordinal(s.attempt))" }
+
+    public static func stage(_ s: ServeStatus) -> String {
+        switch s.stage {
+        case .waiting: return "等待發球"
+        case .inFlight: return "發球中"
+        case .called(let c): return verdict(c)
+        }
     }
 
     public static func serveStatus(_ m: MatchEngine) -> String {

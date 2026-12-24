@@ -272,6 +272,37 @@ final class RealFootage: XCTestCase {
         }
     }
 
+    /// 走完整的比賽流程，檢查每次發球在畫面上是否都有狀況與判定。
+    func testServeStatus() throws {
+        struct Game: Decodable { var name: String, candidates: String, config: String, first: String, serves: [Serve] }
+        struct Serve: Decodable { var t: Double, o: String }
+        guard let g = ProcessInfo.processInfo.environment["REAL_GAMES"] else { throw XCTSkip("未提供影片") }
+        for game in try JSONDecoder().decode([Game].self, from: Data(contentsOf: URL(fileURLWithPath: g))) {
+            let c = try JSONDecoder().decode(Config.self, from: Data(contentsOf: URL(fileURLWithPath: game.config)))
+            let frames = try JSONDecoder().decode([[[Double]]?].self, from: Data(contentsOf: URL(fileURLWithPath: game.candidates)))
+            var rules = MatchRules()
+            rules.format = .singles; rules.system = .rally; rules.rally.pointsPerGame = 6
+            rules.serveAttempts = 4; rules.switchEnds = false
+            rules.serveOrder = game.first == "N" ? [0, 1] : [1, 0]
+            let s = MatchSession(camera: try court(c), match: try MatchEngine(rules: rules, players: Player.defaults(for: .singles), nearTeam: .a))
+            var flight = [Int: Double](), called = [Int: Double](), last = [Int: BallCall]()
+            for (i, row) in frames.enumerated() {
+                guard let row else { continue }
+                let t = Double(i) / c.fps
+                _ = s.process(time: t, candidates: row.map { BallCandidate(position: Vec2($0[0], $0[1]), area: Int($0[2]), score: $0[3]) })
+                guard let v = s.snapshot.serve, let k = game.serves.lastIndex(where: { $0.t < t + 0.5 }), t < game.serves[k].t + 8 else { continue }
+                if v.stage == .inFlight, flight[k] == nil { flight[k] = t - game.serves[k].t }
+                if case .called(let x) = v.stage, x.time > game.serves[k].t - 1 {
+                    if called[k] == nil { called[k] = t - game.serves[k].t }
+                    last[k] = x
+                }
+            }
+            let right = last.filter { ($0.value.kind == .good) == (game.serves[$0.key].o != "x") }.count
+            let delay = called.values.sorted()
+            print("ROW 發球狀況 \(game.name) 共 \(game.serves.count)，顯示判定 \(called.count)，中位 \(String(format: "%.1f", delay[delay.count / 2])) 秒，判對 \(right)")
+        }
+    }
+
     func court(_ c: Config) throws -> CameraModel {
         // REAL_JITTER：模擬只用四個點、手動拖曳有誤差的校正（像素）。
         let e = ProcessInfo.processInfo.environment

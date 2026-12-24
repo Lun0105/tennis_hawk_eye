@@ -66,7 +66,7 @@ struct LiveView: View {
     private func hud(_ s: SessionSnapshot) -> some View {
         VStack(spacing: 8) {
             HStack(alignment: .top) {
-                Scoreboard(match: s.match) { live.givePoint(to: $0) }
+                Scoreboard(match: s.match, serve: s.serve) { live.givePoint(to: $0) }
                 Spacer()
                 notices.padding(.trailing, 52) // 讓開右上角的叉叉
             }
@@ -152,6 +152,7 @@ struct LiveView: View {
 /// 點一下隊伍的分數即可手動加分。
 struct Scoreboard: View {
     let match: MatchEngine
+    let serve: ServeStatus?
     let addPoint: (Team) -> Void
 
     var body: some View {
@@ -160,16 +161,39 @@ struct Scoreboard: View {
                 row(.a)
                 row(.b)
             }
-            Text(status).font(.caption.weight(.medium)).foregroundStyle(match.state.faults > 0 ? Theme.unsure : .white.opacity(0.8))
+            if let serve { serveLine(serve) }
         }
         .padding(10)
         .background(.black.opacity(0.62), in: .rect(cornerRadius: 12))
     }
 
-    private var status: String {
-        var s = Phrases.serveStatus(match)
-        if match.state.isTiebreak { s = "搶分局 · " + s }
-        if match.isDecidingPoint { s = "決勝分 · " + s }
+    /// 例如「小明 第一發　界內」；發球前顯示要站哪一區。
+    private func serveLine(_ s: ServeStatus) -> some View {
+        HStack(spacing: 8) {
+            Text(Phrases.server(s)).foregroundStyle(.white)
+            Text(Phrases.stage(s))
+                .foregroundStyle(color(s))
+                .padding(.horizontal, 8).padding(.vertical, 2)
+                .background(color(s).opacity(0.18), in: .capsule)
+            if s.stage == .waiting { Text(note).font(.caption).foregroundStyle(.white.opacity(0.8)) }
+        }
+        .font(.subheadline.weight(.semibold))
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+    }
+
+    private func color(_ s: ServeStatus) -> Color {
+        switch s.stage {
+        case .waiting: return .white
+        case .inFlight: return Theme.ball
+        case .called(let c): return c.color
+        }
+    }
+
+    private var note: String {
+        var s = match.state.serveCourt == .deuce ? "右區" : "左區"
+        if match.state.isTiebreak { s += " · 搶分局" }
+        if match.isDecidingPoint { s += " · 決勝分" }
         return s
     }
 
