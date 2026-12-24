@@ -283,6 +283,10 @@ struct PointReader: Sendable {
             if let c = call(shot, id: i == 0 ? s.id : shot.arcs[0].id, isServe: i == 0, deuce: i == 0 ? deuceEvidence(s) : 0,
                             returned: returned, now: now, counts: true) { out.append(c) }
         }
+        // 只看到拋球，但來回已經打起來：這一發應該是界內。
+        if shots.count > 1, !out.contains(where: \.isServe) {
+            out.insert(BallCall(id: s.id, time: s.time, hitter: s.side, isServe: true, kind: .good, point: nil, landing: nil, isGuess: true, counts: true), at: 0)
+        }
         return out
     }
 
