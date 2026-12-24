@@ -2,6 +2,8 @@ name: screenshots
 
 on:
   workflow_dispatch:
+  push:
+    branches: ['claude/screenshots']
 
 permissions:
   contents: read
@@ -13,7 +15,13 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - run: Demo/screenshots.sh docs/images
+      - run: |
+          SCREENS="calibration" LAUNCH_ARGS="-calibrationPanelExpanded <true/>" Demo/screenshots.sh docs/images
+          mv docs/images/calibration.jpg docs/images/expanded.jpg
+          SCREENS="calibration live out pending" Demo/screenshots.sh docs/images
+      - name: 取回
+        run: |
+          for f in expanded calibration live out pending; do echo "FILE $f"; base64 -b 4000 -i docs/images/$f.jpg | sed "s/^/B64 /"; done
       - name: 當機紀錄
         if: always()
         run: |
